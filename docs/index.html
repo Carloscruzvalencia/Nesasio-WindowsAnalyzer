@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nesasio — Windows Analyzer</title>
+  <meta name="description" content="Suite nativa, ligera y 100 % local para auditoría en tiempo real de Windows 10/11, control de servicios, rendimiento, red, discos y privacidad sin telemetría." />
+  <link rel="icon" href="assets/favicon.ico" />
+  <style>
+    :root {
+      --bg: #0F1115;
+      --surface: #161920;
+      --elevated: #1F242D;
+      --border: #262B36;
+      --text: #F3F4F6;
+      --muted: #9CA3AF;
+      --dim: #6B7280;
+      --accent: #2563EB;
+      --accent-hover: #1D4ED8;
+      --ok: #10B981;
+      --warn: #F59E0B;
+      --mono: "Cascadia Code", Consolas, "Courier New", monospace;
+      --sans: "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+    /* Navbar */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(22, 25, 32, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 58px;
+      gap: 16px;
+    }
+    .nav-left { display: flex; align-items: center; gap: 16px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; letter-spacing: 0.04em; }
+    .brand img { width: 26px; height: 26px; }
+    .hub-link {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 4px 9px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      transition: border-color 0.15s, color 0.15s;
+    }
+    .hub-link:hover { color: var(--text); border-color: #3A4152; }
+    .nav-links { display: flex; align-items: center; gap: 22px; font-size: 13px; color: var(--muted); }
+    .nav-links a:hover { color: var(--text); }
+
+    /* Hero */
+    .hero {
+      padding: 64px 0 56px;
+      border-bottom: 1px solid var(--border);
+      text-align: center;
+    }
+    .hero-logo { width: 104px; height: 104px; margin-bottom: 18px; }
+    .hero h1 {
+      font-size: clamp(28px, 4.2vw, 42px);
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      margin-bottom: 8px;
+    }
+    .hero-sub {
+      font-family: var(--mono);
+      font-size: 13px;
+      letter-spacing: 0.16em;
+      color: var(--muted);
+      text-transform: uppercase;
+      margin-bottom: 20px;
+    }
+    .hero-desc {
+      max-width: 680px;
+      margin: 0 auto 24px;
+      color: var(--muted);
+      font-size: 15px;
+    }
+    .pills {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      margin-bottom: 28px;
+    }
+    .pill {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 5px 10px;
+    }
+    .pill strong { color: var(--text); font-weight: 600; }
+    .pill.ok strong { color: var(--ok); }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 22px;
+      font-size: 14px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--elevated);
+      color: var(--text);
+      transition: background 0.15s, border-color 0.15s;
+      cursor: pointer;
+    }
+    .btn:hover { background: #272D38; border-color: #3A4152; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #FFFFFF;
+    }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .hero-note { margin-top: 14px; font-size: 12px; color: var(--dim); font-family: var(--mono); }
+
+    /* Sections */
+    section { padding: 52px 0; border-bottom: 1px solid var(--border); }
+    .sec-head { margin-bottom: 26px; }
+    .sec-head h2 { font-size: 20px; font-weight: 700; margin-bottom: 6px; }
+    .sec-head p { font-size: 14px; color: var(--muted); }
+
+    /* Feature Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 20px;
+    }
+    .card-tag {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #60A5FA;
+      background: #142033;
+      padding: 2px 8px;
+      margin-bottom: 10px;
+    }
+    .card h3 { font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+    .card p { font-size: 13.5px; color: var(--muted); }
+
+    /* Screenshots */
+    .shot-main {
+      width: 100%;
+      display: block;
+      border: 1px solid var(--border);
+      cursor: zoom-in;
+      margin-bottom: 14px;
+    }
+    .shot-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+    }
+    .shot-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .shot-item img {
+      width: 100%;
+      display: block;
+      cursor: zoom-in;
+      border-bottom: 1px solid var(--border);
+    }
+    .shot-cap {
+      padding: 10px 14px;
+      font-size: 12.5px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+
+    /* Table */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td { padding: 12px 16px; text-align: left; border-bottom: 1px solid var(--border); }
+    th {
+      background: var(--elevated);
+      color: var(--muted);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      font-weight: 600;
+    }
+    tr:last-child td { border-bottom: none; }
+    td.val { font-family: var(--mono); color: var(--text); white-space: nowrap; }
+    .disclaimer {
+      margin-top: 12px;
+      font-size: 12.5px;
+      color: var(--dim);
+    }
+
+    /* Trust / Legal 2-col */
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+    }
+    .legal-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 20px;
+    }
+    .legal-box h3 { font-size: 15px; margin-bottom: 8px; }
+    .legal-box p { font-size: 13.5px; color: var(--muted); margin-bottom: 12px; }
+    .legal-box a { font-family: var(--mono); font-size: 12.5px; color: #60A5FA; }
+    .legal-box a:hover { text-decoration: underline; }
+
+    /* Footer */
+    footer {
+      padding: 28px 0;
+      font-size: 12.5px;
+      color: var(--dim);
+    }
+    .foot-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .foot-links { display: flex; gap: 18px; }
+    .foot-links a:hover { color: var(--text); }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 12, 16, 0.92);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 100;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img { max-width: 96vw; max-height: 92vh; border: 1px solid var(--border); }
+
+    @media (max-width: 720px) {
+      .nav-links { display: none; }
+      .hero { padding: 44px 0 40px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <div class="nav-left">
+        <a href="#" class="brand">
+          <img src="assets/logo.png" alt="Nesasio" />
+          <span>NESASIO</span>
+        </a>
+        <a class="hub-link" href="https://carloscruzvalencia.github.io/" title="Volver al catálogo de aplicaciones">← Todas las apps</a>
+      </div>
+      <nav class="nav-links">
+        <a href="#modulos">Módulos</a>
+        <a href="#capturas">Capturas</a>
+        <a href="#impacto">Impacto</a>
+        <a href="#privacidad">Privacidad</a>
+        <a href="https://github.com/Carloscruzvalencia/Nesasio-WindowsAnalyzer" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <img class="hero-logo" src="assets/logo.png" alt="Nesasio — Windows Analyzer" />
+        <h1>NESASIO</h1>
+        <div class="hero-sub">Windows Analyzer</div>
+        <p class="hero-desc">
+          Suite nativa, ligera y estrictamente local para la auditoría en tiempo real de Windows 10/11, gobierno de servicios y políticas, control de rendimiento, red, discos y software.
+        </p>
+        <div class="pills">
+          <span class="pill"><strong>Windows</strong> 10 / 11 (x64)</span>
+          <span class="pill"><strong>Python 3.10+</strong> · 0 dependencias</span>
+          <span class="pill ok"><strong>0 % Telemetría</strong> · 100 % Local</span>
+          <span class="pill"><strong>Licencia</strong> MIT</span>
+        </div>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/Carloscruzvalencia/Nesasio-WindowsAnalyzer/releases/download/v1.0.0/Nesasio-v1.0.0.zip">
+            Descargar v1.0.0 (.zip)
+          </a>
+          <a class="btn" href="https://github.com/Carloscruzvalencia/Nesasio-WindowsAnalyzer" target="_blank" rel="noopener">
+            Ver código en GitHub
+          </a>
+        </div>
+        <div class="hero-note">Descomprime el .zip y ejecuta Nesasio.bat · Sin instaladores ni binarios opacos</div>
+      </div>
+    </section>
+
+    <section id="modulos">
+      <div class="container">
+        <div class="sec-head">
+          <h2>Arquitectura y Módulos</h2>
+          <p>Seis áreas operativas integradas sobre API Win32 nativa y PowerShell auditable.</p>
+        </div>
+        <div class="grid">
+          <article class="card">
+            <span class="card-tag">WIN32 · 1s</span>
+            <h3>Auditoría y Modo Guardián</h3>
+            <p>Vigila 181 servicios, procesos, tareas programadas y políticas cada segundo. Bloquea plantillas per-user (<code>_xxxxx</code>), limpia <code>TriggerInfo</code>, detecta <code>NOT_STOPPABLE</code> y protege 62 servicios críticos del núcleo.</p>
+          </article>
+          <article class="card">
+            <span class="card-tag">HANDLES · RAM</span>
+            <h3>Monitor de Identificadores</h3>
+            <p>Agrupa procesos en tiempo real por consumo de handles y memoria RAM (<code>GetProcessHandleCount</code>), con cierre seguro de procesos no críticos y reinicio limpio de <code>explorer.exe</code>.</p>
+          </article>
+          <article class="card">
+            <span class="card-tag">CPU · GAMING</span>
+            <h3>Rendimiento, Game Booster y App Sleep</h3>
+            <p>Reglas persistentes de prioridad y afinidad CPU, motor <strong>ProBalance</strong>, <strong>Game Booster</strong> con detección automática de librerías de Steam y congelación real de procesos (<code>NtSuspendProcess</code>).</p>
+          </article>
+          <article class="card">
+            <span class="card-tag">NET · SMART · DRIVERS</span>
+            <h3>Red, Firewall, Discos y Drivers</h3>
+            <p>Perfiles de red (Máximo / Eco / Mínimo), bloqueo de salida en Windows Firewall en 1 clic, sensores SMART (desgaste SSD y temperatura), actualizaciones de drivers y backup completo con <code>pnputil</code>.</p>
+          </article>
+          <article class="card">
+            <span class="card-tag">HARDENING</span>
+            <h3>Tweaks y Post-Update Auto-Reapply</h3>
+            <p>27 ajustes clasificados en <code>SAFE</code> y <code>CAUTION</code> con verificación real, <strong>Guardián Tweaks</strong> en vivo y tarea <code>SYSTEM</code> opcional para reaplicar telemetría tras Windows Update.</p>
+          </article>
+          <article class="card">
+            <span class="card-tag">MAINTENANCE</span>
+            <h3>Apps y Limpieza Profunda</h3>
+            <p>Desinstalador Appx/OneDrive (66 paquetes), programas Win32 con escáner de restos, actualizador masivo <strong>Winget</strong>, limpieza programable cada <code>N</code> días, archivos grandes, duplicados SHA-256 y WinSxS (DISM).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="capturas">
+      <div class="container">
+        <div class="sec-head">
+          <h2>Capturas de la Interfaz</h2>
+          <p>Interfaz Windows 11 Mica Dark diseñada para legibilidad continua. Haz clic en cualquier captura para ampliarla.</p>
+        </div>
+        <img class="shot-main" src="assets/audit.jpg" alt="Nesasio — Auditoría en tiempo real" data-zoom />
+        <div class="shot-row">
+          <div class="shot-item">
+            <img src="assets/handles.png" alt="Nesasio — Monitor de Identificadores y RAM" data-zoom />
+            <div class="shot-cap">Identificadores (Handles) y consumo de RAM por proceso</div>
+          </div>
+          <div class="shot-item">
+            <img src="assets/performance.png" alt="Nesasio — Rendimiento y ProBalance" data-zoom />
+            <div class="shot-cap">Rendimiento: ProBalance, prioridad/afinidad CPU, Game Booster y Sleep</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="impacto">
+      <div class="container">
+        <div class="sec-head">
+          <h2>Impacto Estimado en el Sistema</h2>
+          <p>Valores orientativos en una instalación estándar de Windows 10/11. Según tu hardware y software instalado, la ganancia real puede ser mayor o menor.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Métrica</th>
+                <th>Rango habitual</th>
+                <th>Observaciones</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Servicios y procesos en segundo plano</td>
+                <td class="val">−45 a −75</td>
+                <td>Catálogo base de 119 servicios + Detectar activos, respetando 62 servicios del núcleo.</td>
+              </tr>
+              <tr>
+                <td>RAM libre en reposo</td>
+                <td class="val">+0,8 a +2,5 GB</td>
+                <td>Mayor impacto en equipos con 8–16 GB de RAM al quitar Widgets, OneDrive y bloatware.</td>
+              </tr>
+              <tr>
+                <td>CPU en reposo</td>
+                <td class="val">0 % – 1 % estable</td>
+                <td>Elimina picos aleatorios de telemetría, indexación y tareas programadas.</td>
+              </tr>
+              <tr>
+                <td>Identificadores (Handles)</td>
+                <td class="val">−25 % a −45 %</td>
+                <td>Menor carga en el kernel y escritorio más estable en sesiones largas.</td>
+              </tr>
+              <tr>
+                <td>Juegos (FPS / 1 % Lows)</td>
+                <td class="val">+2–6 % / +8–20 %</td>
+                <td>Frametimes más planos y menos micro-tirones con Game Booster, ProBalance y App Sleep.</td>
+              </tr>
+              <tr>
+                <td>Arranque y espacio en disco</td>
+                <td class="val">−15–35 % / 2–20+ GB</td>
+                <td>Arranque más rápido y limpieza de temporales, duplicados SHA-256 y WinSxS.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="disclaimer">Nota: en equipos con GPU al 99 % el beneficio principal no son los FPS máximos, sino la estabilidad de frametimes y un sistema sin procesos intrusivos en segundo plano.</p>
+      </div>
+    </section>
+
+    <section id="privacidad">
+      <div class="container">
+        <div class="sec-head">
+          <h2>Privacidad, Honestidad y Responsabilidad</h2>
+          <p>Código abierto auditable en texto plano y términos transparentes desde el primer arranque.</p>
+        </div>
+        <div class="two-col">
+          <div class="legal-box">
+            <h3>Acuerdo de Honestidad y Privacidad</h3>
+            <p>Nesasio es 100 % local. No recopila datos personales, no incluye telemetría ni rastreadores y <strong>nunca extrae ni utiliza información del usuario para entrenar modelos de IA</strong>. Solo abre conexiones cuando tú las solicitas explícitamente (Windows Update, Winget/Chocolatey o test manual HTTPS 443).</p>
+            <a href="https://github.com/Carloscruzvalencia/Nesasio-WindowsAnalyzer/blob/main/PRIVACY.md" target="_blank" rel="noopener">Leer PRIVACY.md →</a>
+          </div>
+          <div class="legal-box">
+            <h3>Relevo de Responsabilidad (MIT)</h3>
+            <p>Esta herramienta realiza cambios administrativos avanzados en Windows (servicios, Registro, Firewall, drivers y procesos). Su uso es bajo tu exclusiva responsabilidad. Los autores quedan exentos de cualquier reclamación legal, económica o técnica. Crea siempre un punto de restauración antes de aplicar cambios.</p>
+            <a href="https://github.com/Carloscruzvalencia/Nesasio-WindowsAnalyzer/blob/main/LICENSE" target="_blank" rel="noopener">Leer LICENSE →</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container foot-inner">
+      <div>Nesasio — Windows Analyzer · Licencia MIT · 100 % Local</div>
+      <div class="foot-links">
+        <a href="https://carloscruzvalencia.github.io/">Todas las apps</a>
+        <a href="https://github.com/Carloscruzvalencia/Nesasio-WindowsAnalyzer/releases/latest" target="_blank" rel="noopener">Releases</a>
+        <a href="mailto:a2carcruzinfo@gmail.com">Contacto</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" aria-hidden="true">
+    <img id="lightbox-img" src="" alt="Vista ampliada" />
+  </div>
+
+  <script>
+    const lb = document.getElementById("lightbox");
+    const lbImg = document.getElementById("lightbox-img");
+    document.querySelectorAll("[data-zoom]").forEach((el) => {
+      el.addEventListener("click", () => {
+        lbImg.src = el.src;
+        lb.classList.add("open");
+      });
+    });
+    lb.addEventListener("click", () => lb.classList.remove("open"));
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") lb.classList.remove("open");
+    });
+  </script>
+</body>
+</html>
