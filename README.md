@@ -60,7 +60,23 @@ Los resultados siguientes representan rangos orientativos habituales en una inst
 
 ---
 
+## Capturas de la Interfaz
+
+**Auditoría en tiempo real** (181 servicios, tareas y políticas con Modo Guardián y detección de reinicio pendiente):
+![Nesasio — Auditoría en tiempo real](assets/screenshots/audit.jpg)
+
+**Monitor de Identificadores (Handles y RAM)** por proceso:
+![Nesasio — Identificadores y RAM](assets/screenshots/handles.png)
+
+**Rendimiento** (ProBalance, reglas persistentes de prioridad/afinidad CPU, Game Booster y Modo Sueño):
+![Nesasio — Rendimiento y ProBalance](assets/screenshots/performance.png)
+
+---
+
 ## Instalación y Uso Rápido
+
+### Descarga Directa (Recomendado)
+Descarga la versión estable lista para ejecutar desde [**Releases (v1.0.0)**](https://github.com/Carloscruzvalencia/Nesasio-WindowsAnalyzer/releases/latest), descomprime el archivo `.zip` y haz doble clic en **`Nesasio.bat`**.
 
 ### Requisitos del Sistema
 - **Sistema Operativo**: Windows 10 o Windows 11 (64 bits).
