@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.ruff_cache/
+
+# Runtime user config & generated scheduled scripts (may contain local paths/games)
+app/nesasio_config.json
+app/deter_config.json
+app/auto_cleanup.ps1
+app/reapply_telemetry.ps1
+
+# Logs, backups & temporary files
+*.log
+*.tmp
+DriversBackup_*/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

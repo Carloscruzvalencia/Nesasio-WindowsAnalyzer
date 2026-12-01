@@ -1,0 +1,50 @@
+MIT License
+
+Copyright (c) 2026 Nesasio Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+===============================================================================
+ADDITIONAL RELEASE OF LIABILITY & SYSTEM MODIFICATION DISCLAIMER
+(RELEVO EXPRESO DE RESPONSABILIDAD)
+===============================================================================
+
+1. ASSUMPTION OF RISK (ASUNCIÓN TOTAL DE RIESGO)
+   This Software performs low-level administrative operations on Microsoft
+   Windows, including modifying or disabling system services, Windows Registry
+   keys, scheduled tasks, Firewall rules, installed packages, drivers, power
+   plans, and active processes. By downloading, executing, or modifying this
+   Software, you acknowledge that you do so entirely at your own risk.
+
+2. COMPLETE RELEASE OF LIABILITY (EXENCIÓN TOTAL DE RESPONSABILIDAD)
+   To the fullest extent permitted by applicable law, the author(s),
+   maintainers, and contributors are expressly released from any legal, civil,
+   financial, or technical liability, claim, demand, or request for
+   compensation arising from:
+   - Operating system instability, boot failures, BSODs, or system corruption.
+   - Loss of personal files, saved games, configurations, or software licenses.
+   - Malfunction of third-party applications, anti-cheat systems, drivers,
+     hardware components, or network/cloud services.
+   - Direct, indirect, incidental, special, or consequential damages of any
+     kind resulting from the use or misuse of this Software.
+
+3. USER RESPONSIBILITY (RESPONSABILIDAD DEL USUARIO)
+   Before applying system-wide changes, you are solely responsible for
+   creating a Windows System Restore Point and backing up critical data and
+   drivers. If you do not accept these terms in full, do not use this Software.

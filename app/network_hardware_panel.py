@@ -1,0 +1,724 @@
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from catalogs import CLOUD_SYNC_SERVICES, OPTIONAL_NET_SERVICES
+from panels import (
+    ACCENT,
+    BG,
+    BORDER,
+    DANGER,
+    DIM,
+    ELEVATED,
+    MUTED,
+    OK,
+    SURFACE,
+    TEXT,
+    WARN,
+    ZEBRA_ALT,
+    make_btn,
+)
+from win_api import (
+    get_all_processes,
+    get_process_exe_path,
+    run_ps_capture,
+    run_ps_elevated,
+)
+
+DRIVER_WINGET_HINTS = ("nvidia", "amd", "radeon", "intel", "realtek", "logitech", "corsair", "razer", "steelseries", "asus", "msi", "gigabyte", "driver", "chipset", "bluetooth", "wifi", "wlan")
+
+
+def _make_subnav(parent, tabs, on_select):
+    bar = tk.Frame(parent, bg=SURFACE, padx=12)
+    bar.pack(fill="x")
+    btns, lines = {}, {}
+    for tid, label in tabs:
+        box = tk.Frame(bar, bg=SURFACE)
+        box.pack(side="left", padx=(0, 4))
+        b = tk.Button(
+            box, text=label, command=lambda t=tid: on_select(t),
+            bg=SURFACE, fg=MUTED, activebackground=SURFACE, activeforeground=TEXT,
+            relief="flat", bd=0, highlightthickness=0, padx=12, pady=7,
+            font=("Segoe UI", 9, "bold"), cursor="hand2",
+        )
+        b.pack()
+        ln = tk.Frame(box, bg=SURFACE, height=2)
+        ln.pack(fill="x")
+        btns[tid], lines[tid] = b, ln
+    tk.Frame(parent, bg=BORDER, height=1).pack(fill="x")
+    return btns, lines
+
+
+def _parse_json_list(raw):
+    raw = (raw or "").strip()
+    if not raw:
+        return []
+    start = min((i for i in (raw.find("["), raw.find("{")) if i >= 0), default=-1)
+    if start > 0:
+        raw = raw[start:]
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+    except ValueError:
+        return []
+
+
+def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
+    """Pestaña Red y Sistema: Red (Máximo/Eco/Mínimo) + Firewall 1 clic, SMART y Drivers (WU + Winget/Choco)."""
+    loaded = {"net": False, "smart": False, "drv": False}
+    sub_frames = {}
+
+    def switch_sub(tid):
+        for k, fr in sub_frames.items():
+            if k == tid:
+                fr.pack(fill="both", expand=True)
+                sub_btns[k].config(fg=TEXT)
+                sub_lines[k].config(bg=ACCENT)
+            else:
+                fr.pack_forget()
+                sub_btns[k].config(fg=MUTED)
+                sub_lines[k].config(bg=SURFACE)
+        if not loaded[tid]:
+            loaded[tid] = True
+            if tid == "net":
+                scan_network()
+            elif tid == "smart":
+                scan_smart()
+            elif tid == "drv":
+                scan_drivers()
+
+    sub_btns, sub_lines = _make_subnav(
+        parent,
+        [("net", "Red y Firewall"), ("smart", "Salud de Discos (SMART)"), ("drv", "Drivers y Backup")],
+        switch_sub,
+    )
+    body = tk.Frame(parent, bg=BG)
+    body.pack(fill="both", expand=True)
+    for k in ("net", "smart", "drv"):
+        sub_frames[k] = tk.Frame(body, bg=BG)
+
+    # ==================== SUB-VISTA 1: RED (MÁX/ECO/MÍN) Y FIREWALL ====================
+    f_net = sub_frames["net"]
+
+    # Selector de Perfil de Red: Máximo / Eco / Mínimo
+    prof_bar = tk.Frame(f_net, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+    prof_bar.pack(fill="x", padx=12, pady=(10, 6))
+    tk.Label(prof_bar, text="Perfil de Red", bg=SURFACE, fg=TEXT, font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 10))
+
+    def apply_net_profile(mode):
+        if mode == "max":
+            svcs = ",".join(f"'{s}'" for s in CLOUD_SYNC_SERVICES)
+            ps = (
+                f"@({svcs}) | ForEach-Object {{ Set-Service $_ -StartupType Automatic -ErrorAction SilentlyContinue; "
+                "reg.exe add \"HKLM\\SYSTEM\\CurrentControlSet\\Services\\$_\" /v Start /t REG_DWORD /d 2 /f | Out-Null; "
+                "Start-Service $_ -ErrorAction SilentlyContinue }; "
+                "netsh.exe int tcp set global autotuninglevel=normal | Out-Null; "
+                "reg.exe add 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile' /v NetworkThrottlingIndex /t REG_DWORD /d 4294967295 /f | Out-Null; "
+                "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object { Disable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue }; "
+                "Write-Output '[OK] Perfil de Red: MAXIMO (Rendimiento y Cloud Sync 8/8)'"
+            )
+            title = "Aplicando Perfil de Red: Máximo"
+        elif mode == "eco":
+            crit_auto = ",".join(f"'{s}'" for s in ("Dhcp", "Dnscache", "nsi", "Netman", "netprofm", "WinHttpAutoProxySvc"))
+            opt_man = ",".join(f"'{s}'" for s in ("NlaSvc", "LanmanWorkstation"))
+            ps = (
+                f"@({crit_auto}) | ForEach-Object {{ Set-Service $_ -StartupType Automatic -ErrorAction SilentlyContinue; "
+                "reg.exe add \"HKLM\\SYSTEM\\CurrentControlSet\\Services\\$_\" /v Start /t REG_DWORD /d 2 /f | Out-Null; "
+                "Start-Service $_ -ErrorAction SilentlyContinue }; "
+                f"@({opt_man}) | ForEach-Object {{ Set-Service $_ -StartupType Manual -ErrorAction SilentlyContinue; "
+                "reg.exe add \"HKLM\\SYSTEM\\CurrentControlSet\\Services\\$_\" /v Start /t REG_DWORD /d 3 /f | Out-Null }; "
+                "reg.exe add 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile' /v NetworkThrottlingIndex /t REG_DWORD /d 10 /f | Out-Null; "
+                "Write-Output '[OK] Perfil de Red: ECO (Equilibrado)'"
+            )
+            title = "Aplicando Perfil de Red: Eco"
+        else:
+            svcs = ",".join(f"'{s}'" for s in OPTIONAL_NET_SERVICES)
+            ps = (
+                f"@({svcs}) | ForEach-Object {{ Stop-Service $_ -Force -ErrorAction SilentlyContinue; "
+                "Set-Service $_ -StartupType Disabled -ErrorAction SilentlyContinue; "
+                "reg.exe add \"HKLM\\SYSTEM\\CurrentControlSet\\Services\\$_\" /v Start /t REG_DWORD /d 4 /f | Out-Null }; "
+                "Write-Output '[OK] Perfil de Red: MINIMO (Ahorro estricto)'"
+            )
+            title = "Aplicando Perfil de Red: Mínimo"
+        status_bar.start(title)
+
+        def _done(ok, _l):
+            def _ui():
+                status_bar.finish(ok, title + (" · Aplicado" if ok else " · Error"))
+                if on_health_change:
+                    on_health_change()
+            root.after(0, _ui)
+
+        run_ps_elevated(ps, visible=False, cwd=base_dir, on_done=_done)
+
+    make_btn(prof_bar, "Máximo (Rendimiento)", lambda: apply_net_profile("max"), "primary", 10, 4, 9).pack(side="left", padx=(0, 6))
+    make_btn(prof_bar, "Eco (Equilibrado)", lambda: apply_net_profile("eco"), "neutral", 10, 4, 9).pack(side="left", padx=(0, 6))
+    make_btn(prof_bar, "Mínimo (Ahorro)", lambda: apply_net_profile("min"), "neutral", 10, 4, 9).pack(side="left")
+    lbl_net_cnt = tk.Label(prof_bar, text="Sin escanear", bg=ELEVATED, fg=MUTED, font=("Consolas", 9), padx=10, pady=3)
+    lbl_net_cnt.pack(side="right")
+
+    net_wrap = tk.Frame(f_net, bg=BG, highlightbackground=BORDER, highlightthickness=1)
+    net_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+    tv_net = ttk.Treeview(net_wrap, columns=("proc", "pid", "remote", "state", "fw", "exe"), show="headings", style="Dark.Treeview")
+    for cid, h, w, anc in [
+        ("proc", "Proceso", 160, "w"),
+        ("pid", "PID", 70, "center"),
+        ("remote", "Destino remoto", 190, "w"),
+        ("state", "Estado", 110, "center"),
+        ("fw", "Firewall Nesasio", 125, "center"),
+        ("exe", "Ruta ejecutable", 330, "w"),
+    ]:
+        tv_net.heading(cid, text=h)
+        tv_net.column(cid, width=w, anchor=anc)
+    vsb_n = ttk.Scrollbar(net_wrap, orient="vertical", command=tv_net.yview, style="Dark.Vertical.TScrollbar")
+    tv_net.configure(yscrollcommand=vsb_n.set)
+    tv_net.pack(side="left", fill="both", expand=True)
+    vsb_n.pack(side="right", fill="y")
+    tv_net.tag_configure("e", background=BG, foreground=MUTED)
+    tv_net.tag_configure("o", background=ZEBRA_ALT, foreground=MUTED)
+    tv_net.tag_configure("est", background=BG, foreground=TEXT)
+    tv_net.tag_configure("blocked", background="#261316", foreground="#F87171")
+
+    net_meta = {}
+
+    def scan_network():
+        status_bar.start("Escaneando conexiones TCP y reglas Firewall")
+
+        def worker():
+            # Mapa PID -> nombre desde Win32 snapshot (instantáneo, sin bugs de tipo int/uint32)
+            pid_to_name = {}
+            for pname, pids in get_all_processes().items():
+                for pid in pids:
+                    pid_to_name[pid] = pname
+
+            fw_raw = run_ps_capture("Get-NetFirewallRule -DisplayName 'NesasioBlock_*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty DisplayName", timeout=6)
+            blocked_names = {ln.strip().removeprefix("NesasioBlock_").lower() for ln in fw_raw.splitlines() if ln.strip().startswith("NesasioBlock_")}
+
+            items = []
+            try:
+                cp = subprocess.run(
+                    ["netstat.exe", "-ano", "-p", "tcp"],
+                    check=False, capture_output=True, text=True, encoding="oem", errors="replace",
+                    timeout=8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                exe_cache = {}
+                seen_conn = set()
+                for line in cp.stdout.splitlines():
+                    parts = line.split()
+                    if len(parts) < 5 or parts[0].upper() != "TCP":
+                        continue
+                    local_ep, remote_ep, st_raw, pid_s = parts[1], parts[2], parts[3].upper(), parts[4]
+                    if not pid_s.isdigit():
+                        continue
+                    pid = int(pid_s)
+                    if pid == 0:
+                        continue
+                    if "ESTAB" in st_raw:
+                        st = "ESTABLISHED"
+                    elif "LISTEN" in st_raw or "ESCUCH" in st_raw:
+                        st = "LISTENING"
+                    elif "SYN" in st_raw:
+                        st = "SYN_SENT"
+                    elif "CLOSE" in st_raw or "CERR" in st_raw:
+                        st = "CLOSE_WAIT"
+                    else:
+                        continue
+                    pname = pid_to_name.get(pid, f"PID {pid}")
+                    dedup_key = (pname, remote_ep if st != "LISTENING" else local_ep, st)
+                    if dedup_key in seen_conn:
+                        continue
+                    seen_conn.add(dedup_key)
+                    if pid not in exe_cache:
+                        exe_cache[pid] = get_process_exe_path(pid)
+                    items.append({
+                        "Proc": pname,
+                        "Pid": pid,
+                        "Remote": remote_ep if st != "LISTENING" else f"(Escucha) {local_ep}",
+                        "State": st,
+                        "Blocked": pname.lower() in blocked_names,
+                        "Exe": exe_cache[pid],
+                    })
+            except (OSError, subprocess.SubprocessError):
+                items = []
+
+            # Ordenar: bloqueados primero, luego ESTABLISHED, luego resto
+            items.sort(key=lambda x: (not x["Blocked"], x["State"] != "ESTABLISHED", x["Proc"].lower()))
+
+            def render():
+                if not parent.winfo_exists():
+                    return
+                tv_net.delete(*tv_net.get_children())
+                net_meta.clear()
+                for idx, it in enumerate(items[:150]):
+                    iid = f"n_{idx}"
+                    net_meta[iid] = it
+                    blk = bool(it["Blocked"])
+                    tag = "blocked" if blk else ("est" if it["State"] == "ESTABLISHED" else ("e" if idx % 2 == 0 else "o"))
+                    tv_net.insert("", "end", iid=iid, values=(
+                        it["Proc"], it["Pid"], it["Remote"], it["State"],
+                        "BLOQUEADO" if blk else "Permitido", it["Exe"] or "-",
+                    ), tags=(tag,))
+                lbl_net_cnt.config(text=f"{len(items)} conexiones")
+                status_bar.finish(True, f"Monitor de Red · {len(items)} conexiones activas")
+
+            root.after(0, render)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def block_fw_selected(block=True):
+        sel = tv_net.selection()
+        if not sel or sel[0] not in net_meta:
+            messagebox.showinfo("Sin selección", "Selecciona una conexión de la lista.")
+            return
+        it = net_meta[sel[0]]
+        pname = str(it.get("Proc", "")).strip()
+        exe = str(it.get("Exe", "")).strip()
+        rule = f"NesasioBlock_{pname}"
+        if block:
+            if not exe or not os.path.exists(exe):
+                messagebox.showwarning("Ruta no disponible", f"No se pudo obtener la ruta del ejecutable para '{pname}' (ejecuta Auditor Deter como Administrador).")
+                return
+            ps = (
+                f"Remove-NetFirewallRule -DisplayName '{rule}' -ErrorAction SilentlyContinue; "
+                f"New-NetFirewallRule -DisplayName '{rule}' -Direction Outbound -Program '{exe.replace(chr(39), chr(39)*2)}' -Action Block -Profile Any | Out-Null; "
+                f"Write-Output '[OK] Salida bloqueada en Firewall: {pname}'"
+            )
+            title = f"Bloqueando {pname} en Firewall"
+        else:
+            ps = (
+                f"Remove-NetFirewallRule -DisplayName '{rule}' -ErrorAction SilentlyContinue; "
+                f"Write-Output '[OK] Regla Firewall eliminada: {pname}'"
+            )
+            title = f"Desbloqueando {pname} en Firewall"
+        status_bar.start(title)
+        run_ps_elevated(ps, visible=False, cwd=base_dir, on_done=lambda ok, _l: root.after(0, lambda: (status_bar.finish(ok, title + (" · OK" if ok else " · Error")), scan_network())))
+
+    bar_n = tk.Frame(f_net, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+    bar_n.pack(fill="x", padx=12, pady=(0, 8))
+    make_btn(bar_n, "Actualizar conexiones", scan_network, "neutral", 10, 4, 9).pack(side="left")
+    make_btn(bar_n, "Bloquear salida (Firewall)", lambda: block_fw_selected(True), "danger", 12, 4, 9).pack(side="right", padx=(6, 0))
+    make_btn(bar_n, "Desbloquear", lambda: block_fw_selected(False), "neutral", 10, 4, 9).pack(side="right")
+
+    # ==================== SUB-VISTA 2: SALUD DE DISCOS (SMART) ====================
+    f_sm = sub_frames["smart"]
+    top_s = tk.Frame(f_sm, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+    top_s.pack(fill="x", padx=12, pady=(10, 8))
+    tk.Label(top_s, text="Estado SMART, desgaste de SSD, temperatura y errores de lectura/escritura", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
+    lbl_sm_cnt = tk.Label(top_s, text="Sin escanear", bg=ELEVATED, fg=MUTED, font=("Consolas", 9), padx=10, pady=3)
+    lbl_sm_cnt.pack(side="right")
+
+    sm_wrap = tk.Frame(f_sm, bg=BG, highlightbackground=BORDER, highlightthickness=1)
+    sm_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+    tv_sm = ttk.Treeview(sm_wrap, columns=("model", "type", "size", "health", "wear", "temp", "errs", "hours"), show="headings", style="Dark.Treeview")
+    for cid, h, w, anc in [
+        ("model", "Disco físico", 250, "w"),
+        ("type", "Tipo / Bus", 110, "center"),
+        ("size", "Capacidad", 95, "center"),
+        ("health", "Salud", 100, "center"),
+        ("wear", "Desgaste SSD", 105, "center"),
+        ("temp", "Temp.", 80, "center"),
+        ("errs", "Errores R/W", 100, "center"),
+        ("hours", "Horas encendido", 120, "center"),
+    ]:
+        tv_sm.heading(cid, text=h)
+        tv_sm.column(cid, width=w, anchor=anc)
+    tv_sm.pack(fill="both", expand=True)
+    tv_sm.tag_configure("ok", background=BG, foreground=OK)
+    tv_sm.tag_configure("warn", background="#241D12", foreground=WARN)
+    tv_sm.tag_configure("bad", background="#261316", foreground=DANGER)
+
+    def scan_smart():
+        status_bar.start("Consultando sensores SMART de discos")
+
+        def worker():
+            ps = (
+                "$disks = Get-PhysicalDisk -ErrorAction SilentlyContinue; "
+                "$out = foreach ($d in $disks) { "
+                "  $c = $d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; "
+                "  [pscustomobject]@{ "
+                "    Model=$d.FriendlyName; Media=$d.MediaType; Bus=$d.BusType; "
+                "    SizeGB=[math]::Round($d.Size / 1GB, 1); Health=$d.HealthStatus; "
+                "    Wear=if($c -and $null -ne $c.Wear){$c.Wear}else{-1}; "
+                "    Temp=if($c -and $null -ne $c.Temperature){$c.Temperature}else{-1}; "
+                "    ReadErr=if($c -and $null -ne $c.ReadErrorsTotal){$c.ReadErrorsTotal}else{0}; "
+                "    WriteErr=if($c -and $null -ne $c.WriteErrorsTotal){$c.WriteErrorsTotal}else{0}; "
+                "    Hours=if($c -and $null -ne $c.PowerOnHours){$c.PowerOnHours}else{-1} "
+                "  } "
+                "}; $out | ConvertTo-Json -Compress"
+            )
+            items = _parse_json_list(run_ps_capture(ps, timeout=10))
+
+            def render():
+                if not parent.winfo_exists():
+                    return
+                tv_sm.delete(*tv_sm.get_children())
+                for it in items:
+                    wear, temp = it.get("Wear", -1), it.get("Temp", -1)
+                    re_e, we_e = it.get("ReadErr", 0), it.get("WriteErr", 0)
+                    hrs, hlth = it.get("Hours", -1), str(it.get("Health", "Unknown"))
+                    tag = "bad" if (hlth.lower() != "healthy" or wear >= 90 or temp >= 70) else ("warn" if (wear >= 75 or temp >= 55 or re_e + we_e > 0) else "ok")
+                    tv_sm.insert("", "end", values=(
+                        it.get("Model", "Disco"), f"{it.get('Media', '?')} / {it.get('Bus', '?')}",
+                        f"{it.get('SizeGB', 0)} GB", hlth, f"{wear}%" if wear >= 0 else "N/D",
+                        f"{temp} °C" if temp >= 0 else "N/D", f"{re_e} / {we_e}", f"{hrs:,} h" if hrs >= 0 else "N/D",
+                    ), tags=(tag,))
+                lbl_sm_cnt.config(text=f"{len(items)} disco(s) detectados")
+                status_bar.finish(True, f"SMART · {len(items)} disco(s) analizados")
+
+            root.after(0, render)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    bar_s = tk.Frame(f_sm, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+    bar_s.pack(fill="x", padx=12, pady=(0, 8))
+    make_btn(bar_s, "Actualizar sensores SMART", scan_smart, "primary", 12, 4, 9).pack(side="left")
+    tk.Label(bar_s, text="Nota: algunos controladores RAID/USB requieren ejecutar como Administrador para leer temperatura y desgaste.", bg=SURFACE, fg=DIM, font=("Segoe UI", 8)).pack(side="right")
+
+    # ==================== SUB-VISTA 3: DRIVERS, ACTUALIZACIONES Y BACKUP ====================
+    f_dr = sub_frames["drv"]
+    session_installed_ids = set()
+
+    upd_box = tk.Frame(f_dr, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+    upd_box.pack(fill="x", padx=12, pady=(10, 8))
+    upd_head = tk.Frame(upd_box, bg=SURFACE)
+    upd_head.pack(fill="x", pady=(0, 6))
+    tk.Label(upd_head, text="Actualizaciones de drivers disponibles (Windows Update + Winget / Chocolatey)", bg=SURFACE, fg=TEXT, font=("Segoe UI", 9, "bold")).pack(side="left")
+    lbl_upd_st = tk.Label(upd_head, text="Sin comprobar", bg=ELEVATED, fg=MUTED, font=("Consolas", 9), padx=10, pady=2)
+    lbl_upd_st.pack(side="right")
+
+    upd_wrap = tk.Frame(upd_box, bg=BG, highlightbackground=BORDER, highlightthickness=1)
+    upd_wrap.pack(fill="x", pady=(0, 6))
+    tv_upd = ttk.Treeview(upd_wrap, columns=("src", "title", "mfr", "ver", "size"), show="headings", style="Dark.Treeview", height=4, selectmode="extended")
+    for cid, h, w, anc in [
+        ("src", "Origen", 95, "center"),
+        ("title", "Actualización disponible", 380, "w"),
+        ("mfr", "Fabricante / ID", 170, "w"),
+        ("ver", "Versión / Fecha", 115, "center"),
+        ("size", "Tamaño", 80, "center"),
+    ]:
+        tv_upd.heading(cid, text=h)
+        tv_upd.column(cid, width=w, anchor=anc)
+    vsb_u = ttk.Scrollbar(upd_wrap, orient="vertical", command=tv_upd.yview, style="Dark.Vertical.TScrollbar")
+    tv_upd.configure(yscrollcommand=vsb_u.set)
+    tv_upd.pack(side="left", fill="both", expand=True)
+    vsb_u.pack(side="right", fill="y")
+    tv_upd.tag_configure("avail", background="#132620", foreground=OK)
+    tv_upd.tag_configure("done_sess", background="#241D12", foreground=WARN)
+
+    upd_map = {}
+
+    def _scan_winget_choco_drivers():
+        """Busca actualizaciones de paquetes de drivers/hardware vía Winget y Chocolatey (gratuito, local)."""
+        found = []
+        # 1. Winget upgrade (filtra por palabras clave de hardware/drivers)
+        if shutil.which("winget.exe"):
+            try:
+                cp = subprocess.run(
+                    ["winget.exe", "upgrade", "--accept-source-agreements"],
+                    check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=25, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                lines = cp.stdout.splitlines()
+                sep = next((i for i, ln in enumerate(lines) if set(ln.strip()) == {"-"} and len(ln.strip()) >= 20), -1)
+                if sep > 0:
+                    for ln in lines[sep + 1:]:
+                        parts = re.split(r"\s{2,}", ln.strip())
+                        if len(parts) >= 4 and "." in parts[1]:
+                            blob = (parts[0] + " " + parts[1]).lower()
+                            if any(h in blob for h in DRIVER_WINGET_HINTS):
+                                found.append({"Source": "Winget", "Id": parts[1], "Title": parts[0], "Mfr": parts[1], "Date": f"{parts[2]} -> {parts[3]}", "SizeMB": 0})
+            except (OSError, subprocess.SubprocessError):
+                pass
+        # 2. Chocolatey outdated (si está instalado)
+        if shutil.which("choco.exe"):
+            try:
+                cp = subprocess.run(
+                    ["choco.exe", "outdated", "-r"],
+                    check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                for ln in cp.stdout.splitlines():
+                    p = ln.strip().split("|")
+                    if len(p) >= 3 and any(h in p[0].lower() for h in DRIVER_WINGET_HINTS):
+                        found.append({"Source": "Choco", "Id": p[0], "Title": p[0], "Mfr": "Chocolatey", "Date": f"{p[1]} -> {p[2]}", "SizeMB": 0})
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return found
+
+    def search_driver_updates():
+        lbl_upd_st.config(text="Buscando (WU + Winget/Choco)...", bg=ELEVATED, fg=WARN)
+        status_bar.start("Buscando actualizaciones de drivers")
+
+        def worker():
+            ps = (
+                "$svc = Get-Service wuauserv -ErrorAction SilentlyContinue; "
+                "if ($svc -and $svc.StartType -eq 'Disabled') { Write-Output 'WUAUSERV_DISABLED'; exit 0 }; "
+                "try { "
+                "  $s = New-Object -ComObject Microsoft.Update.Session; "
+                "  $res = $s.CreateUpdateSearcher().Search(\"IsInstalled=0 and Type='Driver' and IsHidden=0\"); "
+                "  $list = foreach ($u in $res.Updates) { "
+                "    [pscustomobject]@{ "
+                "      Source='WinUpdate'; Id=$u.Identity.UpdateID; Title=$u.Title; "
+                "      Mfr=$u.DriverManufacturer; "
+                "      Date=if($u.DriverVerDate){$u.DriverVerDate.ToString('yyyy-MM-dd')}else{'-'}; "
+                "      SizeMB=[math]::Round(($u.MaxDownloadSize / 1MB), 1) "
+                "    } "
+                "  }; "
+                "  if ($list) { $list | ConvertTo-Json -Compress } else { '[]' } "
+                "} catch { Write-Output ('ERR:' + $_.Exception.Message) }"
+            )
+            raw = run_ps_capture(ps, timeout=45).strip()
+            wu_disabled = "WUAUSERV_DISABLED" in raw
+            wu_items = [] if (wu_disabled or raw.startswith("ERR:")) else _parse_json_list(raw)
+            pkg_items = _scan_winget_choco_drivers()
+
+            # Deduplicar por (Source, Id) y filtrar los ya instalados en esta sesión
+            all_items, seen_ids = [], set()
+            for it in wu_items + pkg_items:
+                uid = f"{it.get('Source', 'WinUpdate')}:{it.get('Id', '')}"
+                if uid in seen_ids:
+                    continue
+                seen_ids.add(uid)
+                it["_uid"] = uid
+                it["_done"] = uid in session_installed_ids
+                all_items.append(it)
+
+            def _ui():
+                if not parent.winfo_exists():
+                    return
+                tv_upd.delete(*tv_upd.get_children())
+                upd_map.clear()
+                pending_iids = []
+                for idx, it in enumerate(all_items):
+                    iid = f"u_{idx}"
+                    upd_map[iid] = it
+                    sz = it.get("SizeMB", 0)
+                    title_txt = (f"[Instalado · Reiniciar] {it.get('Title', '')}" if it["_done"] else it.get("Title", "Driver"))
+                    tv_upd.insert("", "end", iid=iid, values=(
+                        it.get("Source", "WinUpdate"), title_txt, it.get("Mfr") or "-",
+                        it.get("Date") or "-", f"{sz} MB" if sz else "-",
+                    ), tags=("done_sess" if it["_done"] else "avail",))
+                    if not it["_done"]:
+                        pending_iids.append(iid)
+
+                if pending_iids:
+                    tv_upd.selection_set(pending_iids)
+                    lbl_upd_st.config(text=f"{len(pending_iids)} actualización(es) disponibles", bg="#132620", fg=OK)
+                    status_bar.finish(True, f"Drivers · {len(pending_iids)} actualización(es) listas para instalar")
+                elif all_items:
+                    lbl_upd_st.config(text="Instalados · Reinicio pendiente", bg="#241D12", fg=WARN)
+                    status_bar.finish(True, "Drivers recién instalados · Reinicia Windows para completar el cambio")
+                elif wu_disabled:
+                    lbl_upd_st.config(text="wuauserv deshabilitado", bg="#241D12", fg=WARN)
+                    status_bar.finish(False, "Windows Update (wuauserv) está deshabilitado")
+                    if messagebox.askyesno(
+                        "Windows Update deshabilitado",
+                        "El servicio Windows Update (wuauserv) está deshabilitado, así que no se pudo consultar el catálogo oficial de drivers.\n\n"
+                        "¿Quieres pasarlo a Manual ahora y buscar actualizaciones?",
+                    ):
+                        ps_en = "Set-Service wuauserv -StartupType Manual; reg.exe add 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\wuauserv' /v Start /t REG_DWORD /d 3 /f | Out-Null; Start-Service wuauserv -ErrorAction SilentlyContinue"
+                        run_ps_elevated(ps_en, visible=False, cwd=base_dir, on_done=lambda ok, _l: root.after(0, lambda: ok and search_driver_updates()))
+                else:
+                    lbl_upd_st.config(text="Todos los drivers al día", bg=ELEVATED, fg=OK)
+                    status_bar.finish(True, "Drivers · No hay versiones más recientes disponibles")
+
+            root.after(0, _ui)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def install_driver_updates():
+        sel = [i for i in tv_upd.selection() if i in upd_map and not upd_map[i].get("_done")]
+        if not sel:
+            messagebox.showinfo("Sin selección", "Selecciona al menos una actualización pendiente de instalar.")
+            return
+        if not messagebox.askyesno("Descargar e instalar drivers", f"¿Descargar e instalar {len(sel)} actualización(es) seleccionadas?"):
+            return
+
+        wu_ids = [upd_map[i]["Id"] for i in sel if upd_map[i].get("Source") == "WinUpdate"]
+        wg_ids = [upd_map[i]["Id"] for i in sel if upd_map[i].get("Source") == "Winget"]
+        ch_ids = [upd_map[i]["Id"] for i in sel if upd_map[i].get("Source") == "Choco"]
+        uids_to_mark = [upd_map[i]["_uid"] for i in sel]
+
+        cmds = []
+        if wu_ids:
+            id_arr = ",".join(f"'{x.replace(chr(39), chr(39)*2)}'" for x in wu_ids)
+            cmds.append(
+                f"$targetIds = @({id_arr}); $s = New-Object -ComObject Microsoft.Update.Session; "
+                "$res = $s.CreateUpdateSearcher().Search(\"IsInstalled=0 and Type='Driver' and IsHidden=0\"); "
+                "$coll = New-Object -ComObject Microsoft.Update.UpdateColl; "
+                "foreach ($u in $res.Updates) { if ($targetIds -contains $u.Identity.UpdateID) { [void]$coll.Add($u); Write-Output ('Preparado: ' + $u.Title) } }; "
+                "if ($coll.Count -gt 0) { "
+                "  Write-Output ('Descargando ' + $coll.Count + ' driver(s) de Windows Update...'); "
+                "  $dl = $s.CreateUpdateDownloader(); $dl.Updates = $coll; $null = $dl.Download(); "
+                "  Write-Output ('Instalando ' + $coll.Count + ' driver(s)...'); "
+                "  $inst = $s.CreateUpdateInstaller(); $inst.Updates = $coll; $r = $inst.Install(); "
+                "  Write-Output ('[OK] WinUpdate ResultCode=' + $r.ResultCode + ' RebootRequired=' + $r.RebootRequired) }"
+            )
+        for wid in wg_ids:
+            we = wid.replace("'", "''")
+            cmds.append(f"Write-Output 'Actualizando con Winget: {we}'; winget.exe upgrade --id '{we}' --exact --silent --accept-package-agreements --accept-source-agreements")
+        for cid_pkg in ch_ids:
+            ce = cid_pkg.replace("'", "''")
+            cmds.append(f"Write-Output 'Actualizando con Chocolatey: {ce}'; choco.exe upgrade '{ce}' -y --no-progress")
+
+        status_bar.start(f"Descargando e instalando {len(sel)} driver(s)")
+
+        def _done(ok, log_txt):
+            if ok:
+                session_installed_ids.update(uids_to_mark)
+            needs_rb = "RebootRequired=True" in (log_txt or "")
+
+            def _ui():
+                msg = "Drivers instalados · Reinicia Windows para completar" if (ok and needs_rb) else ("Drivers instalados correctamente" if ok else "Error al instalar drivers (ver log)")
+                status_bar.finish(ok, msg)
+                if parent.winfo_exists():
+                    search_driver_updates()
+                    scan_drivers()
+            root.after(0, _ui)
+
+        run_ps_elevated("\n".join(cmds), visible=False, cwd=base_dir, on_done=_done, on_progress=lambda ln: root.after(0, lambda: status_bar.update_detail(ln)))
+
+    upd_bar = tk.Frame(upd_box, bg=SURFACE)
+    upd_bar.pack(fill="x")
+    make_btn(upd_bar, "Buscar actualizaciones de drivers", search_driver_updates, "primary", 12, 4, 9).pack(side="left", padx=(0, 6))
+    make_btn(upd_bar, "Descargar e instalar seleccionados", install_driver_updates, "neutral", 12, 4, 9).pack(side="left")
+
+    # Inventario deduplicado de controladores instalados + Backup
+    top_d = tk.Frame(f_dr, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+    top_d.pack(fill="x", padx=12, pady=(0, 8))
+    tk.Label(top_d, text="Buscar", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+    drv_q = tk.StringVar()
+    tk.Entry(top_d, textvariable=drv_q, bg=BG, fg=TEXT, insertbackground=TEXT, relief="flat", width=24, font=("Segoe UI", 9), highlightbackground=BORDER, highlightthickness=1).pack(side="left", ipady=4, padx=(0, 10))
+    only_old_var = tk.BooleanVar(value=False)
+    tk.Checkbutton(top_d, text="Solo antiguos (>2 años)", variable=only_old_var, bg=SURFACE, fg=TEXT, selectcolor=BG, activebackground=SURFACE, activeforeground=TEXT, font=("Segoe UI", 9)).pack(side="left")
+    lbl_drv_cnt = tk.Label(top_d, text="Sin escanear", bg=ELEVATED, fg=MUTED, font=("Consolas", 9), padx=10, pady=3)
+    lbl_drv_cnt.pack(side="right")
+
+    dr_wrap = tk.Frame(f_dr, bg=BG, highlightbackground=BORDER, highlightthickness=1)
+    dr_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+    tv_dr = ttk.Treeview(dr_wrap, columns=("dev", "prov", "ver", "date", "inf", "age"), show="headings", style="Dark.Treeview")
+    for cid, h, w, anc in [
+        ("dev", "Dispositivo (deduplicado)", 295, "w"),
+        ("prov", "Fabricante", 160, "w"),
+        ("ver", "Versión", 125, "center"),
+        ("date", "Fecha", 95, "center"),
+        ("inf", "Archivo INF", 115, "center"),
+        ("age", "Estado", 125, "center"),
+    ]:
+        tv_dr.heading(cid, text=h)
+        tv_dr.column(cid, width=w, anchor=anc)
+    vsb_d = ttk.Scrollbar(dr_wrap, orient="vertical", command=tv_dr.yview, style="Dark.Vertical.TScrollbar")
+    tv_dr.configure(yscrollcommand=vsb_d.set)
+    tv_dr.pack(side="left", fill="both", expand=True)
+    vsb_d.pack(side="right", fill="y")
+    tv_dr.tag_configure("e", background=BG, foreground=MUTED)
+    tv_dr.tag_configure("o", background=ZEBRA_ALT, foreground=MUTED)
+    tv_dr.tag_configure("old", background="#241D12", foreground=WARN)
+
+    drv_rows = []
+
+    def render_drivers(*_):
+        q = drv_q.get().strip().lower()
+        only_old = only_old_var.get()
+        tv_dr.delete(*tv_dr.get_children())
+        shown = 0
+        for row in drv_rows:
+            if only_old and not row["is_old"]:
+                continue
+            if q and q not in f"{row['dev']} {row['prov']} {row['inf']}".lower():
+                continue
+            tag = "old" if row["is_old"] else ("e" if shown % 2 == 0 else "o")
+            tv_dr.insert("", "end", values=(row["dev"], row["prov"], row["ver"], row["date"], row["inf"], "Antiguo (>2a)" if row["is_old"] else "Actual"), tags=(tag,))
+            shown += 1
+        lbl_drv_cnt.config(text=f"{shown} / {len(drv_rows)} drivers únicos")
+
+    drv_q.trace_add("write", render_drivers)
+    only_old_var.trace_add("write", render_drivers)
+
+    def scan_drivers():
+        status_bar.start("Escaneando controladores instalados")
+
+        def worker():
+            ps = (
+                "Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | "
+                "Where-Object { ($_.FriendlyName -or $_.DeviceName -or $_.Description) -and $_.DriverVersion -and $_.InfName } | "
+                "Select-Object @{N='Name';E={if($_.FriendlyName){$_.FriendlyName}elseif($_.DeviceName){$_.DeviceName}else{$_.Description}}}, "
+                "DriverProviderName, DriverVersion, InfName, @{N='Date';E={if($_.DriverDate){$_.DriverDate.ToString('yyyy-MM-dd')}else{''}}} | "
+                "ConvertTo-Json -Compress"
+            )
+            items = _parse_json_list(run_ps_capture(ps, timeout=14))
+            cutoff = datetime.date.today() - datetime.timedelta(days=730)
+            grouped = {}
+            for it in items:
+                nm = str(it.get("Name") or "").strip()
+                inf = str(it.get("InfName") or "").strip()
+                ver = str(it.get("DriverVersion") or "-").strip()
+                if not nm:
+                    continue
+                key = (nm.lower(), inf.lower(), ver.lower())
+                if key in grouped:
+                    grouped[key]["count"] += 1
+                    continue
+                ds = str(it.get("Date") or "")
+                is_old = False
+                if len(ds) == 10:
+                    try:
+                        is_old = datetime.date.fromisoformat(ds) < cutoff
+                    except ValueError:
+                        pass
+                grouped[key] = {
+                    "raw_dev": nm,
+                    "prov": str(it.get("DriverProviderName") or "-").strip(),
+                    "ver": ver,
+                    "date": ds or "-",
+                    "inf": inf or "-",
+                    "is_old": is_old,
+                    "count": 1,
+                }
+            parsed = []
+            for meta in sorted(grouped.values(), key=lambda x: x["raw_dev"].lower()):
+                meta["dev"] = f"{meta['raw_dev']} (×{meta['count']})" if meta["count"] > 1 else meta["raw_dev"]
+                parsed.append(meta)
+
+            def _ui():
+                if not parent.winfo_exists():
+                    return
+                drv_rows[:] = parsed
+                render_drivers()
+                old_c = sum(1 for r in drv_rows if r["is_old"])
+                status_bar.finish(True, f"Drivers · {len(drv_rows)} únicos ({old_c} con más de 2 años)")
+
+            root.after(0, _ui)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def backup_drivers():
+        dest = filedialog.askdirectory(title="Seleccionar carpeta destino para copia de seguridad de drivers")
+        if not dest:
+            return
+        folder = os.path.join(dest, f"DriversBackup_{datetime.date.today().isoformat()}")
+        f_esc = folder.replace("'", "''")
+        ps = (
+            f"New-Item -ItemType Directory -Path '{f_esc}' -Force | Out-Null; "
+            f"Write-Output 'Exportando controladores a: {f_esc}'; "
+            f"pnputil.exe /export-driver * '{f_esc}'; "
+            f"Write-Output '[OK] Copia de seguridad finalizada en {f_esc}'"
+        )
+        status_bar.start("Exportando copia de seguridad de drivers")
+        run_ps_elevated(ps, visible=False, cwd=base_dir, on_done=lambda ok, _l: root.after(0, lambda: status_bar.finish(ok, f"Backup guardado en {folder}" if ok else "Error o cancelación al exportar drivers")), on_progress=lambda ln: root.after(0, lambda: status_bar.update_detail(ln)))
+
+    bar_d = tk.Frame(f_dr, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+    bar_d.pack(fill="x", padx=12, pady=(0, 8))
+    make_btn(bar_d, "Actualizar lista", scan_drivers, "neutral", 10, 4, 9).pack(side="left")
+    make_btn(bar_d, "Copia de seguridad completa de drivers", backup_drivers, "neutral", 14, 4, 9).pack(side="right")
+
+    def on_tab_open():
+        switch_sub("net")
+
+    return on_tab_open
