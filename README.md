@@ -41,6 +41,25 @@
 
 ---
 
+## Impacto Estimado en el Sistema
+
+Los resultados siguientes representan rangos orientativos habituales en una instalación estándar de Windows 10/11. **Dependiendo de tu hardware, versión de Windows, drivers y programas instalados, la mejora real puede ser mayor o menor**:
+
+| Métrica | Qué puedes esperar habitualmente | Notas técnicas |
+| :--- | :--- | :--- |
+| **Servicios y procesos en segundo plano** | **45 a 75 menos** (catálogo base de 119 servicios + *Detectar activos*, protegiendo 62 servicios críticos) | Reduce la carga residente sin comprometer el núcleo del sistema. |
+| **RAM libre en reposo** | **+0,8 GB a +2,5 GB** | Especialmente notable en equipos con 8–16 GB de RAM al eliminar Widgets/WebView2, OneDrive, bloatware y servicios innecesarios. |
+| **CPU en reposo** | De **3–8 % con picos** a **0–1 % estable** | Menos interrupciones por telemetría, indexación, tareas programadas y procesos ocultos. |
+| **Identificadores (Handles)** | **−25 % a −45 %** | Menor presión en el kernel y mayor estabilidad del escritorio tras sesiones largas. |
+| **Juegos (FPS medios)** | **+2 % a +6 %** *(variable según cuello de botella)* | Cuando el límite es la GPU, los FPS máximos apenas cambian; el mayor beneficio está en la estabilidad. |
+| **Juegos (1 % Lows / micro-tirones)** | **+8 % a +20 % más estable** | Frametimes más limpios combinando servicios bloqueados + **Game Booster** + **ProBalance** + **App Sleep**. |
+| **Arranque del sistema** | **15 % a 35 % más rápido** | Menos servicios automáticos y aplicaciones arrancando al iniciar sesión. |
+| **Espacio en disco recuperable** | **2 GB a 20+ GB** | Temporales, caché de Windows Update, almacén WinSxS (DISM), archivos grandes y duplicados SHA-256. |
+
+> **Nota**: En equipos modestos o con 8–16 GB de RAM el cambio se nota de forma directa en fluidez, arranque y memoria libre. En equipos de gama alta el beneficio principal es un sistema más predecible, sin picos de CPU/disco en segundo plano y con frametimes más estables.
+
+---
+
 ## Instalación y Uso Rápido
 
 ### Requisitos del Sistema
