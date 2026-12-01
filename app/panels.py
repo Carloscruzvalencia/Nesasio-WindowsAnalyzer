@@ -209,16 +209,18 @@ def show_terms_gate(root, base_dir):
     accepted = [False]
     win = tk.Toplevel(root)
     win.title("Nesasio — Aviso Legal y Relevo de Responsabilidad")
-    win.geometry("740x540")
-    win.resizable(False, False)
     win.configure(bg=BG)
     apply_window_icon(win, base_dir)
 
-    # Centrar en pantalla y forzar foco al frente
+    # Ajustar y centrar dentro de la pantalla real del usuario
     win.update_idletasks()
-    sx = max(0, (win.winfo_screenwidth() - 740) // 2)
-    sy = max(0, (win.winfo_screenheight() - 540) // 2)
-    win.geometry(f"740x540+{sx}+{sy}")
+    w = min(740, max(620, win.winfo_screenwidth() - 80))
+    h = min(560, max(460, win.winfo_screenheight() - 100))
+    sx = max(0, (win.winfo_screenwidth() - w) // 2)
+    sy = max(0, (win.winfo_screenheight() - h) // 2)
+    win.geometry(f"{w}x{h}+{sx}+{sy}")
+    win.minsize(620, 440)
+    win.resizable(True, True)
     win.attributes("-topmost", True)
 
     hdr = tk.Frame(win, bg=SURFACE, padx=16, pady=12)
@@ -260,20 +262,13 @@ def show_terms_gate(root, base_dir):
         )
     full_text = "\n\n" + ("\n\n" + ("─" * 68) + "\n\n").join(blocks) + "\n"
 
-    txt_wrap = tk.Frame(win, bg=BG, highlightbackground=BORDER, highlightthickness=1)
-    txt_wrap.pack(fill="both", expand=True, padx=16, pady=(12, 10))
-    txt = tk.Text(txt_wrap, bg=SURFACE, fg=TEXT, font=("Consolas", 9), wrap="word", relief="flat", padx=12, pady=10, highlightthickness=0)
-    vsb = tk.Scrollbar(txt_wrap, orient="vertical", command=txt.yview, bg=BORDER, troughcolor=BG, activebackground="#3A4152", relief="flat", bd=0, width=10)
-    txt.configure(yscrollcommand=vsb.set)
-    txt.insert("1.0", full_text.strip())
-    txt.config(state="disabled")
-    txt.pack(side="left", fill="both", expand=True)
-    vsb.pack(side="right", fill="y")
-
     ack_var = tk.BooleanVar(value=False)
 
     def _on_toggle():
-        btn_accept.config(state="normal" if ack_var.get() else "disabled")
+        if ack_var.get():
+            btn_accept.config(state="normal", bg=ACCENT, fg="#FFFFFF", cursor="hand2")
+        else:
+            btn_accept.config(state="disabled", bg=ELEVATED, fg=DIM, cursor="arrow")
 
     def _on_accept():
         if not ack_var.get():
@@ -286,8 +281,17 @@ def show_terms_gate(root, base_dir):
         if win.winfo_exists():
             win.destroy()
 
-    chk_box = tk.Frame(win, bg=BG, padx=16)
-    chk_box.pack(fill="x", pady=(0, 10))
+    # Empaquetar primero el footer y la casilla abajo (side="bottom") para que NUNCA queden ocultos
+    foot = tk.Frame(win, bg=SURFACE, padx=16, pady=10)
+    foot.pack(side="bottom", fill="x")
+    tk.Frame(win, bg=BORDER, height=1).pack(side="bottom", fill="x")
+    make_btn(foot, "Rechazar y salir", _on_reject, "danger", 14, 6, 9).pack(side="left")
+    btn_accept = make_btn(foot, "Aceptar y continuar", _on_accept, "primary", 16, 6, 9, state="disabled")
+    btn_accept.config(bg=ELEVATED, fg=DIM, disabledforeground=DIM, cursor="arrow")
+    btn_accept.pack(side="right")
+
+    chk_box = tk.Frame(win, bg=BG, padx=16, pady=8)
+    chk_box.pack(side="bottom", fill="x")
     tk.Checkbutton(
         chk_box,
         text="He leído y acepto la Licencia, el Relevo de Responsabilidad y el Acuerdo de Privacidad.\nAsumo bajo mi exclusiva responsabilidad los cambios que realice en mi sistema.",
@@ -296,12 +300,15 @@ def show_terms_gate(root, base_dir):
         font=("Segoe UI", 9, "bold"), justify="left", anchor="w", cursor="hand2",
     ).pack(fill="x", anchor="w")
 
-    foot = tk.Frame(win, bg=SURFACE, padx=16, pady=10)
-    foot.pack(fill="x")
-    tk.Frame(win, bg=BORDER, height=1).pack(fill="x", before=foot)
-    make_btn(foot, "Rechazar y salir", _on_reject, "danger", 12, 5, 9).pack(side="left")
-    btn_accept = make_btn(foot, "Aceptar y continuar", _on_accept, "primary", 14, 5, 9, state="disabled")
-    btn_accept.pack(side="right")
+    txt_wrap = tk.Frame(win, bg=BG, highlightbackground=BORDER, highlightthickness=1)
+    txt_wrap.pack(side="top", fill="both", expand=True, padx=16, pady=(12, 4))
+    txt = tk.Text(txt_wrap, bg=SURFACE, fg=TEXT, font=("Consolas", 9), wrap="word", relief="flat", padx=12, pady=10, highlightthickness=0, height=10)
+    vsb = tk.Scrollbar(txt_wrap, orient="vertical", command=txt.yview, bg=BORDER, troughcolor=BG, activebackground="#3A4152", relief="flat", bd=0, width=10)
+    txt.configure(yscrollcommand=vsb.set)
+    txt.insert("1.0", full_text.strip())
+    txt.config(state="disabled")
+    txt.pack(side="left", fill="both", expand=True)
+    vsb.pack(side="right", fill="y")
 
     win.protocol("WM_DELETE_WINDOW", _on_reject)
     win.bind("<Escape>", _on_reject)

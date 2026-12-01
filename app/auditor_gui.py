@@ -186,8 +186,13 @@ class AuditorApp:
         self._search_placeholder = True
 
         root.title("Nesasio — Windows Analyzer")
-        root.geometry("1340x760")
-        root.minsize(1020, 580)
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        win_w = min(1240, max(980, sw - 48))
+        win_h = min(740, max(580, sh - 80))
+        pos_x = max(0, (sw - win_w) // 2)
+        pos_y = max(0, (sh - win_h) // 2)
+        root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+        root.minsize(980, 560)
         root.configure(bg=BG)
 
         apply_window_icon(root, self.base_dir)
@@ -251,8 +256,8 @@ class AuditorApp:
         style.map("Dark.Vertical.TScrollbar", background=[("active", "#3A4152")])
 
     def _make_pill(self, parent, text, fg=TEXT):
-        lbl = tk.Label(parent, text=text, bg=ELEVATED, fg=fg, font=("Consolas", 9), padx=8, pady=3)
-        lbl.pack(side="left", padx=(0, 6))
+        lbl = tk.Label(parent, text=text, bg=ELEVATED, fg=fg, font=("Consolas", 9), padx=6, pady=3)
+        lbl.pack(side="left", padx=(0, 4))
         return lbl
 
     def _build_ui(self):
@@ -368,42 +373,42 @@ class AuditorApp:
 
     def _build_audit_tab(self, tab):
         # Toolbar en 3 grupos separados por divisores de 1px (#262B36)
-        tb = tk.Frame(tab, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+        tb = tk.Frame(tab, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=7)
         tb.pack(fill="x", padx=12, pady=(8, 8))
 
         # Grupo Izquierda: Buscar + Filtro
         self.search_var = tk.StringVar()
         self.search_entry = tk.Entry(
             tb, textvariable=self.search_var, bg=BG, fg=DIM, insertbackground=TEXT,
-            relief="flat", width=22, font=("Segoe UI", 9),
+            relief="flat", width=17, font=("Segoe UI", 9),
             highlightbackground=BORDER, highlightcolor=ACCENT, highlightthickness=1,
         )
-        self.search_entry.insert(0, "Buscar servicio o impacto...")
+        self.search_entry.insert(0, "Buscar servicio...")
         self.search_entry.bind("<FocusIn>", self._on_search_focus_in)
         self.search_entry.bind("<FocusOut>", self._on_search_focus_out)
         self.search_var.trace_add("write", lambda *_: self._populate_tree())
-        self.search_entry.pack(side="left", ipady=5, padx=(0, 8))
+        self.search_entry.pack(side="left", ipady=4, padx=(0, 6))
 
         self.filter_var = tk.StringVar(value="Todos")
-        cb = ttk.Combobox(tb, textvariable=self.filter_var, state="readonly", width=21, style="Dark.TCombobox", values=FILTER_OPTIONS)
-        cb.pack(side="left", ipady=3)
+        cb = ttk.Combobox(tb, textvariable=self.filter_var, state="readonly", width=15, style="Dark.TCombobox", values=FILTER_OPTIONS)
+        cb.pack(side="left", ipady=2)
         cb.bind("<<ComboboxSelected>>", lambda *_: self._populate_tree())
 
         _vsep(tb)
 
         # Grupo Centro: Control de monitorización
-        self.btn_guardian = _btn(tb, "Guardián: OFF", self._toggle_guardian, "neutral", 10, 5, 9, tip="Si un servicio o proceso bloqueado vuelve a arrancar, lo detiene y deshabilita automáticamente.")
-        self.btn_guardian.pack(side="left", padx=(0, 6))
-        _btn(tb, "Detectar activos", self._discover_running_services, "neutral", 10, 5, 9, tip="Escanea los servicios en ejecución no esenciales y los añade a la lista.").pack(side="left", padx=(0, 6))
-        self.btn_pause = _btn(tb, "Pausar", self._toggle_pause, "neutral", 10, 5, 9, tip="Pausa o reanuda el contador de auditoría en vivo.")
-        self.btn_pause.pack(side="left", padx=(0, 6))
-        _btn(tb, "Reiniciar a 0", self._limpiar_todo, "neutral", 10, 5, 9, tip="Pone a 0 Inicios y Tiempo activo (no borra archivos).").pack(side="left")
+        self.btn_guardian = _btn(tb, "Guardián: OFF", self._toggle_guardian, "neutral", 8, 4, 9, tip="Si un servicio o proceso bloqueado vuelve a arrancar, lo detiene y deshabilita automáticamente.")
+        self.btn_guardian.pack(side="left", padx=(0, 4))
+        _btn(tb, "Detectar activos", self._discover_running_services, "neutral", 8, 4, 9, tip="Escanea los servicios en ejecución no esenciales y los añade a la lista.").pack(side="left", padx=(0, 4))
+        self.btn_pause = _btn(tb, "Pausar", self._toggle_pause, "neutral", 8, 4, 9, tip="Pausa o reanuda el contador de auditoría en vivo.")
+        self.btn_pause.pack(side="left", padx=(0, 4))
+        _btn(tb, "Reiniciar a 0", self._limpiar_todo, "neutral", 8, 4, 9, tip="Pone a 0 Inicios y Tiempo activo (no borra archivos).").pack(side="left")
 
         # Grupo Derecha: Herramientas + Acción global única (#2563EB)
-        _btn(tb, "Optimizar todo", self._run_script, "primary", 14, 5, 9, tip="Ejecuta el script maestro completo (app/optimize_system.ps1).").pack(side="right", padx=(8, 0))
-        _btn(tb, "Red y Seguridad", self._open_net_sac, "neutral", 10, 5, 9, tip="Controla Smart App Control y sincronización de red / Steam Cloud.").pack(side="right", padx=(6, 0))
-        _btn(tb, "Limpieza", self._open_cleaner, "neutral", 10, 5, 9, tip="Borra temporales, caché de Windows Update, miniaturas, papelera y programa limpieza automática cada N días.").pack(side="right", padx=(6, 0))
-        tk.Frame(tb, bg=BORDER, width=1).pack(side="right", fill="y", padx=8, pady=2)
+        _btn(tb, "Optimizar todo", self._run_script, "primary", 10, 4, 9, tip="Ejecuta el script maestro completo (app/optimize_system.ps1).").pack(side="right", padx=(6, 0))
+        _btn(tb, "Red y Seguridad", self._open_net_sac, "neutral", 8, 4, 9, tip="Controla Smart App Control y sincronización de red / Steam Cloud.").pack(side="right", padx=(4, 0))
+        _btn(tb, "Limpieza", self._open_cleaner, "neutral", 8, 4, 9, tip="Borra temporales, caché de Windows Update, miniaturas, papelera y programa limpieza automática cada N días.").pack(side="right", padx=(4, 0))
+        tk.Frame(tb, bg=BORDER, width=1).pack(side="right", fill="y", padx=6, pady=2)
 
         # Tabla principal (alta legibilidad + zebra sutil + sin bordes 3D)
         tframe = tk.Frame(tab, bg=BG, highlightbackground=BORDER, highlightthickness=1)
@@ -464,7 +469,7 @@ class AuditorApp:
     def _on_search_focus_out(self, _e):
         if not self.search_var.get().strip():
             self._search_placeholder = True
-            self.search_entry.insert(0, "Buscar servicio o impacto...")
+            self.search_entry.insert(0, "Buscar servicio...")
             self.search_entry.config(fg=DIM)
 
     # --- Lazy modal openers ---
