@@ -169,8 +169,8 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
                 "  $dns = (Get-DnsClientServerAddress -InterfaceIndex $rt.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses -join ', '\n"
                 "  [pscustomobject]@{ Adaptador=$ad.Name; Dispositivo=$ad.InterfaceDescription; Estado=$ad.Status; Velocidad=$ad.LinkSpeed; IPv4=$ip; PuertaEnlace=$rt.NextHop; DNS=$dns } | Format-List | Out-String\n"
                 "} else { Write-Output 'Sin ruta predeterminada (0.0.0.0/0) activa en este momento.' }\n"
-                "Write-Output '=== TODOS LOS ADAPTADORES DE RED ==='\n"
-                "Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object Name, InterfaceDescription, Status, LinkSpeed | Format-Table -AutoSize | Out-String\n"
+                "Write-Output '=== TODOS LOS ADAPTADORES DE RED (INCL. DRIVER) ==='\n"
+                "Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object Name, InterfaceDescription, Status, LinkSpeed, DriverProvider, DriverVersion, DriverDate | Format-Table -AutoSize | Out-String\n"
                 "Write-Output '=== PROPIEDADES CLAVE (SPEED / EEE / POWER / BUFFERS) ==='\n"
                 "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object { "
                 "  Get-NetAdapterAdvancedProperty -Name $_.Name -ErrorAction SilentlyContinue | "
@@ -217,11 +217,15 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
                 "Start-Service $_ -ErrorAction SilentlyContinue }; "
                 "netsh.exe int tcp set global autotuninglevel=normal | Out-Null; "
                 "netsh.exe int tcp set global rss=enabled | Out-Null; "
+                "powercfg.exe /setacvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ASPM 0 2>$null | Out-Null; "
+                "powercfg.exe /setdcvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ASPM 0 2>$null | Out-Null; "
+                "powercfg.exe /setactive SCHEME_CURRENT 2>$null | Out-Null; "
                 "reg.exe add 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile' /v NetworkThrottlingIndex /t REG_DWORD /d 4294967295 /f | Out-Null; "
                 "reg.exe add 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile' /v SystemResponsiveness /t REG_DWORD /d 0 /f | Out-Null; "
                 "reg.exe add 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Psched' /v NonBestEffortLimit /t REG_DWORD /d 0 /f | Out-Null; "
+                "$nicClass = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}'; "
                 "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object { "
-                "  $n = $_.Name; "
+                "  $n = $_.Name; $desc = $_.InterfaceDescription; "
                 "  Disable-NetAdapterPowerManagement -Name $n -ErrorAction SilentlyContinue; "
                 "  Enable-NetAdapterRss -Name $n -ErrorAction SilentlyContinue; "
                 "  Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword '*SpeedDuplex' -RegistryValue 0 -ErrorAction SilentlyContinue; "
@@ -231,9 +235,16 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
                 "  }; "
                 "  Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword '*TransmitBuffers' -RegistryValue 512 -ErrorAction SilentlyContinue; "
                 "  Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword '*ReceiveBuffers' -RegistryValue 512 -ErrorAction SilentlyContinue; "
+                "  Get-ChildItem $nicClass -ErrorAction SilentlyContinue | ForEach-Object { "
+                "    $dd = (Get-ItemProperty $_.PSPath -Name DriverDesc -ErrorAction SilentlyContinue).DriverDesc; "
+                "    if ($dd -eq $desc) { "
+                "      Set-ItemProperty $_.PSPath -Name PnPCapabilities -Value 24 -Type DWord -Force -ErrorAction SilentlyContinue; "
+                "      Set-ItemProperty $_.PSPath -Name PowerDownPll -Value 0 -Type String -Force -ErrorAction SilentlyContinue "
+                "    } "
+                "  }; "
                 "  Restart-NetAdapter -Name $n -ErrorAction SilentlyContinue "
                 "}; Start-Sleep -Seconds 3; "
-                "Write-Output '[OK] Perfil de Red: MAXIMO (Gigabit Auto-Neg, sin EEE/QoS, RSS y Cloud Sync activos)'"
+                "Write-Output '[OK] Perfil de Red: MAXIMO (Gigabit Auto-Neg, ASPM OFF, PnPCapabilities=24, sin EEE/QoS, RSS y Cloud Sync activos)'"
             )
             title = "Aplicando Perfil de Red: Máximo (Gigabit)"
         elif mode == "eco":
@@ -270,10 +281,30 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
 
         run_ps_elevated(ps, visible=False, cwd=base_dir, on_done=_done)
 
+    def reset_network_stack():
+        if not messagebox.askyesno(
+            "Reset completo de pila de red",
+            "Se ejecutarán 'netsh winsock reset', 'netsh int ip reset' e 'ipconfig /flushdns' para limpiar cualquier configuración corrupta de TCP/IP.\n\n"
+            "Deberás reiniciar Windows al finalizar. ¿Continuar?",
+        ):
+            return
+        ps = (
+            "Write-Output 'Restableciendo Winsock...'; netsh.exe winsock reset; "
+            "Write-Output 'Restableciendo pila TCP/IP...'; netsh.exe int ip reset; "
+            "Write-Output 'Limpiando caché DNS...'; ipconfig.exe /flushdns; "
+            "Write-Output '[OK] Pila de red restablecida · Reinicia Windows para completar'"
+        )
+        status_bar.start("Restableciendo pila de red (Winsock + TCP/IP)")
+        run_ps_elevated(
+            ps, visible=False, cwd=base_dir,
+            on_done=lambda ok, _l: root.after(0, lambda: status_bar.finish(ok, "Pila de red restablecida · Reinicia Windows" if ok else "Error al restablecer pila de red")),
+        )
+
     make_btn(prof_bar, "Máximo (Gigabit)", lambda: apply_net_profile("max"), "primary", 10, 4, 9).pack(side="left", padx=(0, 6))
     make_btn(prof_bar, "Eco", lambda: apply_net_profile("eco"), "neutral", 10, 4, 9).pack(side="left", padx=(0, 6))
     make_btn(prof_bar, "Mínimo", lambda: apply_net_profile("min"), "neutral", 10, 4, 9).pack(side="left", padx=(0, 6))
-    make_btn(prof_bar, "Diagnóstico Enlace", open_link_diagnostic, "neutral", 10, 4, 9).pack(side="left")
+    make_btn(prof_bar, "Diagnóstico Enlace", open_link_diagnostic, "neutral", 10, 4, 9).pack(side="left", padx=(0, 6))
+    make_btn(prof_bar, "Reset pila TCP/IP", reset_network_stack, "neutral", 10, 4, 9).pack(side="left")
     lbl_net_cnt = tk.Label(prof_bar, text="Sin escanear", bg=ELEVATED, fg=MUTED, font=("Consolas", 9), padx=8, pady=3)
     lbl_net_cnt.pack(side="right")
     lbl_link = tk.Label(prof_bar, text="Enlace: ...", bg=ELEVATED, fg=MUTED, font=("Consolas", 9), padx=8, pady=3)
