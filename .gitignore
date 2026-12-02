@@ -12,9 +12,10 @@ app/deter_config.json
 app/auto_cleanup.ps1
 app/reapply_telemetry.ps1
 
-# Logs, backups & temporary files
+# Logs, backups, third-party installers & temporary files
 *.log
 *.tmp
+*.exe
 DriversBackup_*/
 
 # Editors / OS

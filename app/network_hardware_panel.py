@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import threading
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 from catalogs import CLOUD_SYNC_SERVICES, OPTIONAL_NET_SERVICES
@@ -112,6 +113,8 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
     prof_bar.pack(fill="x", padx=12, pady=(10, 6))
     tk.Label(prof_bar, text="Perfil de Red", bg=SURFACE, fg=TEXT, font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 10))
 
+    active_nic_info = {}
+
     def refresh_link_speed():
         def worker():
             ps = (
@@ -121,7 +124,8 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
                 "if ($ad) { "
                 "  $ip = (Get-NetIPAddress -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress; "
                 "  $dns = (Get-DnsClientServerAddress -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses -join ', '; "
-                "  [pscustomobject]@{ Name=$ad.Name; Desc=$ad.InterfaceDescription; Speed=$ad.LinkSpeed; Status=$ad.Status.ToString(); Ip=$ip; Gw=if($rt){$rt.NextHop}else{''}; Dns=$dns } | ConvertTo-Json -Compress "
+                "  $dd = if ($ad.DriverDate) { ([datetime]$ad.DriverDate).ToString('yyyy-MM-dd') } else { '' }; "
+                "  [pscustomobject]@{ Name=$ad.Name; Desc=$ad.InterfaceDescription; Speed=$ad.LinkSpeed; Status=$ad.Status.ToString(); Ip=$ip; Gw=if($rt){$rt.NextHop}else{''}; Dns=$dns; DrvProv=$ad.DriverProvider; DrvVer=$ad.DriverVersion; DrvDate=$dd; PnpId=$ad.PnPDeviceID } | ConvertTo-Json -Compress "
                 "}"
             )
             items = _parse_json_list(run_ps_capture(ps, timeout=6))
@@ -130,16 +134,22 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
             def _ui():
                 if not parent.winfo_exists():
                     return
+                active_nic_info.clear()
                 if not info:
                     lbl_link.config(text="Sin conexión", bg="#261316", fg=DANGER)
                     lbl_conn_detail.config(text="Sin adaptador activo con salida a Internet", fg=DANGER)
+                    lbl_nic_drv.config(text="Driver: N/D", bg=ELEVATED, fg=MUTED)
                     return
+                active_nic_info.update(info)
                 spd = str(info.get("Speed") or "N/D")
                 ip = str(info.get("Ip") or "N/D")
                 gw = str(info.get("Gw") or "N/D")
                 dns = str(info.get("Dns") or "N/D")
                 nm = str(info.get("Name") or "Red")
                 desc = str(info.get("Desc") or "")
+                prov = str(info.get("DrvProv") or "Desconocido")
+                ver = str(info.get("DrvVer") or "N/D")
+                ddate = str(info.get("DrvDate") or "")
                 is_gbps = "gbps" in spd.lower()
                 lbl_link.config(
                     text=f"{nm}: {spd}",
@@ -147,9 +157,97 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
                     fg=OK if is_gbps else WARN,
                 )
                 lbl_conn_detail.config(
-                    text=f"Adaptador: {nm} ({desc})   ·   IPv4: {ip}   ·   Gateway: {gw}   ·   DNS: {dns}",
+                    text=f"{nm} ({desc})  ·  IPv4: {ip}  ·  GW: {gw}  ·  DNS: {dns}",
                     fg=TEXT,
                 )
+                is_ms_generic = prov.lower() == "microsoft" and any(v in desc.lower() for v in ("realtek", "intel", "killer", "marvell", "broadcom", "qualcomm", "mediatek"))
+                is_old = False
+                if len(ddate) == 10:
+                    try:
+                        is_old = datetime.date.fromisoformat(ddate) < (datetime.date.today() - datetime.timedelta(days=730))
+                    except ValueError:
+                        pass
+                if is_ms_generic:
+                    lbl_nic_drv.config(text=f"Driver genérico ({ddate or ver})", bg="#241D12", fg=WARN)
+                elif is_old:
+                    lbl_nic_drv.config(text=f"Driver antiguo ({ddate})", bg="#241D12", fg=WARN)
+                else:
+                    lbl_nic_drv.config(text=f"Driver OK · {prov} {ver}", bg="#132620", fg=OK)
+
+            root.after(0, _ui)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def check_nic_driver():
+        status_bar.start("Comprobando estado del driver de red")
+
+        def worker():
+            ps = (
+                "$rt = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1; "
+                "$ad = if ($rt) { Get-NetAdapter -InterfaceIndex $rt.ifIndex -ErrorAction SilentlyContinue } else { Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Select-Object -First 1 }; "
+                "if (-not $ad) { Write-Output '{}'; exit 0 }; "
+                "$dd = if ($ad.DriverDate) { ([datetime]$ad.DriverDate).ToString('yyyy-MM-dd') } else { '' }; "
+                "$wu = ''; "
+                "try { "
+                "  $s = New-Object -ComObject Microsoft.Update.Session; "
+                "  $res = $s.CreateUpdateSearcher().Search(\"IsInstalled=0 and Type='Driver' and IsHidden=0\"); "
+                "  $m = foreach ($u in $res.Updates) { if ($u.Title -match 'Realtek|Intel|Killer|Ethernet|LAN|Wi-Fi|Wireless|Net') { $u.Title } }; "
+                "  if ($m) { $wu = ($m -join '; ') } "
+                "} catch { $wu = 'ERR' }; "
+                "[pscustomobject]@{ Name=$ad.Name; Desc=$ad.InterfaceDescription; Prov=$ad.DriverProvider; Ver=$ad.DriverVersion; Date=$dd; Pnp=$ad.PnPDeviceID; Wu=$wu } | ConvertTo-Json -Compress"
+            )
+            items = _parse_json_list(run_ps_capture(ps, timeout=30))
+            info = items[0] if items else {}
+
+            def _ui():
+                status_bar.finish(True, "Comprobación de driver de red completada")
+                if not parent.winfo_exists():
+                    return
+                if not info or not info.get("Desc"):
+                    messagebox.showinfo("Driver de red", "No se detectó ningún adaptador de red activo.")
+                    return
+                desc = str(info.get("Desc", ""))
+                prov = str(info.get("Prov", "Desconocido"))
+                ver = str(info.get("Ver", "N/D"))
+                ddate = str(info.get("Date", "N/D"))
+                pnp = str(info.get("Pnp", ""))
+                wu = str(info.get("Wu", ""))
+
+                is_ms_generic = prov.lower() == "microsoft" and any(v in desc.lower() for v in ("realtek", "intel", "killer", "marvell", "broadcom", "qualcomm", "mediatek"))
+                is_old = False
+                if len(ddate) == 10:
+                    try:
+                        is_old = datetime.date.fromisoformat(ddate) < (datetime.date.today() - datetime.timedelta(days=730))
+                    except ValueError:
+                        pass
+
+                detail = (
+                    f"Adaptador: {desc}\n"
+                    f"Proveedor: {prov}\n"
+                    f"Versión: {ver}  (Fecha: {ddate})\n"
+                    f"Hardware ID: {pnp}\n\n"
+                )
+                if wu and wu != "ERR":
+                    detail += f"Actualización disponible en Windows Update:\n{wu}\n\nPuedes instalarla desde la pestaña 'Drivers y Backup'."
+                    messagebox.showwarning("Driver de red desactualizado", detail)
+                elif is_ms_generic or is_old:
+                    vendor_url = None
+                    if "realtek" in desc.lower():
+                        vendor_url = "https://www.realtek.com/Download/List?cate_id=584"
+                        detail += "Tu adaptador usa un driver genérico o antiguo y Windows Update no ofrece una versión más reciente.\nRecomendado: 'Win11 Auto Installation Program (NetAdapterCx) - Not Support Power Saving'.\n\n¿Abrir la página oficial de descargas de Realtek?"
+                    elif "intel" in desc.lower():
+                        vendor_url = "https://www.intel.com/content/www/us/en/download-center/home.html"
+                        detail += "Tu adaptador usa un driver genérico o antiguo.\n\n¿Abrir el centro oficial de descargas de Intel?"
+                    else:
+                        detail += "Tu adaptador usa un driver genérico o con más de 2 años. Descarga la última versión desde la web oficial del fabricante de tu placa base."
+                    if vendor_url:
+                        if messagebox.showwarning("Driver de red desactualizado", detail) and messagebox.askyesno("Abrir web oficial", f"¿Abrir en tu navegador la web oficial de descargas?\n{vendor_url}"):
+                            webbrowser.open(vendor_url)
+                    else:
+                        messagebox.showwarning("Driver de red desactualizado", detail)
+                else:
+                    detail += "El controlador del adaptador de red está actualizado y es del fabricante oficial."
+                    messagebox.showinfo("Driver de red al día", detail)
 
             root.after(0, _ui)
 
@@ -277,6 +375,14 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
                 if on_health_change:
                     on_health_change()
                 refresh_link_speed()
+                if ok and mode == "max" and parent.winfo_exists():
+                    messagebox.showinfo(
+                        "Perfil Máximo (Gigabit) aplicado",
+                        "Se han aplicado los ajustes de máximo rendimiento de red (Auto-Negotiation, ASPM desactivado, sin EEE/Green Ethernet/GigaLite, buffers 512 y servicios de red activos).\n\n"
+                        "Para asegurar que el enlace renegocie correctamente a máxima velocidad:\n"
+                        "1. Desconecta y vuelve a conectar el cable Ethernet (hasta oír el clic).\n"
+                        "2. Reinicia el ordenador para que todos los cambios de energía y Registro surtan efecto completo.",
+                    )
             root.after(0, _ui)
 
         run_ps_elevated(ps, visible=False, cwd=base_dir, on_done=_done)
@@ -310,12 +416,15 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
     lbl_link = tk.Label(prof_bar, text="Enlace: ...", bg=ELEVATED, fg=MUTED, font=("Consolas", 9), padx=8, pady=3)
     lbl_link.pack(side="right", padx=(0, 6))
 
-    # Franja visible con la conexión activa a Internet (Adaptador, IPv4, Gateway, DNS)
+    # Franja visible con la conexión activa a Internet (Adaptador, IPv4, Gateway, DNS + estado del driver)
     conn_bar = tk.Frame(f_net, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=6)
     conn_bar.pack(fill="x", padx=12, pady=(0, 8))
-    tk.Label(conn_bar, text="Conexión a Internet", bg=SURFACE, fg=MUTED, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 10))
+    tk.Label(conn_bar, text="Conexión a Internet", bg=SURFACE, fg=MUTED, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 8))
     lbl_conn_detail = tk.Label(conn_bar, text="Detectando adaptador activo...", bg=SURFACE, fg=MUTED, font=("Consolas", 9), anchor="w")
     lbl_conn_detail.pack(side="left", fill="x", expand=True)
+    make_btn(conn_bar, "Comprobar driver", check_nic_driver, "neutral", 8, 2, 8).pack(side="right", padx=(6, 0))
+    lbl_nic_drv = tk.Label(conn_bar, text="Driver: ...", bg=ELEVATED, fg=MUTED, font=("Consolas", 8), padx=8, pady=2)
+    lbl_nic_drv.pack(side="right")
 
     net_wrap = tk.Frame(f_net, bg=BG, highlightbackground=BORDER, highlightthickness=1)
     net_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
