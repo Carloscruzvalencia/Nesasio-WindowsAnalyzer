@@ -88,6 +88,7 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
             loaded[tid] = True
             if tid == "net":
                 scan_network()
+                refresh_link_speed()
             elif tid == "smart":
                 scan_smart()
             elif tid == "drv":
@@ -106,24 +107,110 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
     # ==================== SUB-VISTA 1: RED (MÁX/ECO/MÍN) Y FIREWALL ====================
     f_net = sub_frames["net"]
 
-    # Selector de Perfil de Red: Máximo / Eco / Mínimo
+    # Selector de Perfil de Red: Máximo (Gigabit) / Eco / Mínimo + Velocidad de Enlace
     prof_bar = tk.Frame(f_net, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
     prof_bar.pack(fill="x", padx=12, pady=(10, 6))
     tk.Label(prof_bar, text="Perfil de Red", bg=SURFACE, fg=TEXT, font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 10))
 
+    def refresh_link_speed():
+        def worker():
+            ps = (
+                "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | "
+                "Select-Object -First 1 Name, LinkSpeed | ConvertTo-Json -Compress"
+            )
+            items = _parse_json_list(run_ps_capture(ps, timeout=6))
+            info = items[0] if items else None
+
+            def _ui():
+                if not parent.winfo_exists():
+                    return
+                if not info:
+                    lbl_link.config(text="Enlace: N/D", bg=ELEVATED, fg=MUTED)
+                    return
+                spd = str(info.get("LinkSpeed") or "N/D")
+                is_gbps = "gbps" in spd.lower()
+                lbl_link.config(
+                    text=f"{info.get('Name', 'ETH')}: {spd}",
+                    bg="#132620" if is_gbps else "#241D12",
+                    fg=OK if is_gbps else WARN,
+                )
+
+            root.after(0, _ui)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def open_link_diagnostic():
+        status_bar.start("Ejecutando diagnóstico de enlace y pila de red")
+
+        def worker():
+            ps = (
+                "Write-Output '=== ADAPTADORES FÍSICOS ==='\n"
+                "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Select-Object Name, InterfaceDescription, Status, LinkSpeed | Format-Table -AutoSize | Out-String\n"
+                "Write-Output '=== PROPIEDADES CLAVE (SPEED / EEE / POWER / BUFFERS) ==='\n"
+                "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object { "
+                "  Get-NetAdapterAdvancedProperty -Name $_.Name -ErrorAction SilentlyContinue | "
+                "    Where-Object { $_.RegistryKeyword -match 'SpeedDuplex|EEE|Green|Power|Lite|Buffers|WolShutdown' } | "
+                "    Select-Object Name, DisplayName, DisplayValue, RegistryKeyword, RegistryValue "
+                "} | Format-Table -AutoSize | Out-String\n"
+                "Write-Output '=== REGISTRO (THROTTLING / QOS PSCHED) ==='\n"
+                "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile' -ErrorAction SilentlyContinue | Select-Object NetworkThrottlingIndex, SystemResponsiveness | Format-Table -AutoSize | Out-String\n"
+                "Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Psched' -ErrorAction SilentlyContinue | Select-Object NonBestEffortLimit | Format-Table -AutoSize | Out-String\n"
+                "Write-Output '=== SERVICIOS DE RED Y FILTROS (NPCAP / WINDIVERT) ==='\n"
+                "Get-Service Dhcp,Dnscache,NlaSvc,netprofm,nsi,Power,PlugPlay,LanmanWorkstation,WinHttpAutoProxySvc,npcap,WinDivert,WinDivert14 -ErrorAction SilentlyContinue | Select-Object Name, Status, StartType | Format-Table -AutoSize | Out-String\n"
+                "Write-Output 'Nota física: Si tras aplicar Máximo (Gigabit) con Auto-Negotiation el enlace sigue en 100 Mbps, revisa el cable Ethernet (Cat5e/Cat6 de 8 hilos), el conector RJ45 o el puerto del router/switch.'"
+            )
+            out = run_ps_capture(ps, timeout=14)
+
+            def _ui():
+                status_bar.finish(True, "Diagnóstico de enlace completado")
+                if not parent.winfo_exists():
+                    return
+                win = tk.Toplevel(root)
+                win.title("Nesasio — Diagnóstico de Enlace Ethernet y Pila de Red")
+                win.geometry("820x520")
+                win.configure(bg=BG)
+                wrap = tk.Frame(win, bg=BG, highlightbackground=BORDER, highlightthickness=1)
+                wrap.pack(fill="both", expand=True, padx=12, pady=12)
+                txt = tk.Text(wrap, bg=SURFACE, fg=TEXT, font=("Consolas", 9), wrap="none", relief="flat", padx=10, pady=10)
+                vsb = ttk.Scrollbar(wrap, orient="vertical", command=txt.yview, style="Dark.Vertical.TScrollbar")
+                txt.configure(yscrollcommand=vsb.set)
+                txt.insert("1.0", out or "(Sin datos)")
+                txt.config(state="disabled")
+                txt.pack(side="left", fill="both", expand=True)
+                vsb.pack(side="right", fill="y")
+
+            root.after(0, _ui)
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def apply_net_profile(mode):
         if mode == "max":
-            svcs = ",".join(f"'{s}'" for s in CLOUD_SYNC_SERVICES)
+            svcs = ",".join(f"'{s}'" for s in (*CLOUD_SYNC_SERVICES, "Netman", "netprofm"))
             ps = (
                 f"@({svcs}) | ForEach-Object {{ Set-Service $_ -StartupType Automatic -ErrorAction SilentlyContinue; "
                 "reg.exe add \"HKLM\\SYSTEM\\CurrentControlSet\\Services\\$_\" /v Start /t REG_DWORD /d 2 /f | Out-Null; "
                 "Start-Service $_ -ErrorAction SilentlyContinue }; "
                 "netsh.exe int tcp set global autotuninglevel=normal | Out-Null; "
+                "netsh.exe int tcp set global rss=enabled | Out-Null; "
                 "reg.exe add 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile' /v NetworkThrottlingIndex /t REG_DWORD /d 4294967295 /f | Out-Null; "
-                "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object { Disable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue }; "
-                "Write-Output '[OK] Perfil de Red: MAXIMO (Rendimiento y Cloud Sync 8/8)'"
+                "reg.exe add 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile' /v SystemResponsiveness /t REG_DWORD /d 0 /f | Out-Null; "
+                "reg.exe add 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Psched' /v NonBestEffortLimit /t REG_DWORD /d 0 /f | Out-Null; "
+                "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object { "
+                "  $n = $_.Name; "
+                "  Disable-NetAdapterPowerManagement -Name $n -ErrorAction SilentlyContinue; "
+                "  Enable-NetAdapterRss -Name $n -ErrorAction SilentlyContinue; "
+                "  Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword '*SpeedDuplex' -RegistryValue 0 -ErrorAction SilentlyContinue; "
+                "  Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword 'WolShutdownLinkSpeed' -RegistryValue 2 -ErrorAction SilentlyContinue; "
+                "  foreach ($kw in @('*EEE','EEE','AdvancedEEE','EnableGreenEthernet','GreenEthernet','AutoDisableGigabit','GigaLite','PowerSavingMode','AutoPowerSaveModeEnabled')) { "
+                "    Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword $kw -RegistryValue 0 -ErrorAction SilentlyContinue "
+                "  }; "
+                "  Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword '*TransmitBuffers' -RegistryValue 512 -ErrorAction SilentlyContinue; "
+                "  Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword '*ReceiveBuffers' -RegistryValue 512 -ErrorAction SilentlyContinue; "
+                "  Restart-NetAdapter -Name $n -ErrorAction SilentlyContinue "
+                "}; Start-Sleep -Seconds 3; "
+                "Write-Output '[OK] Perfil de Red: MAXIMO (Gigabit Auto-Neg, sin EEE/QoS, RSS y Cloud Sync activos)'"
             )
-            title = "Aplicando Perfil de Red: Máximo"
+            title = "Aplicando Perfil de Red: Máximo (Gigabit)"
         elif mode == "eco":
             crit_auto = ",".join(f"'{s}'" for s in ("Dhcp", "Dnscache", "nsi", "Netman", "netprofm", "WinHttpAutoProxySvc"))
             opt_man = ",".join(f"'{s}'" for s in ("NlaSvc", "LanmanWorkstation"))
@@ -153,15 +240,19 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
                 status_bar.finish(ok, title + (" · Aplicado" if ok else " · Error"))
                 if on_health_change:
                     on_health_change()
+                refresh_link_speed()
             root.after(0, _ui)
 
         run_ps_elevated(ps, visible=False, cwd=base_dir, on_done=_done)
 
-    make_btn(prof_bar, "Máximo (Rendimiento)", lambda: apply_net_profile("max"), "primary", 10, 4, 9).pack(side="left", padx=(0, 6))
-    make_btn(prof_bar, "Eco (Equilibrado)", lambda: apply_net_profile("eco"), "neutral", 10, 4, 9).pack(side="left", padx=(0, 6))
-    make_btn(prof_bar, "Mínimo (Ahorro)", lambda: apply_net_profile("min"), "neutral", 10, 4, 9).pack(side="left")
-    lbl_net_cnt = tk.Label(prof_bar, text="Sin escanear", bg=ELEVATED, fg=MUTED, font=("Consolas", 9), padx=10, pady=3)
+    make_btn(prof_bar, "Máximo (Gigabit)", lambda: apply_net_profile("max"), "primary", 10, 4, 9).pack(side="left", padx=(0, 6))
+    make_btn(prof_bar, "Eco", lambda: apply_net_profile("eco"), "neutral", 10, 4, 9).pack(side="left", padx=(0, 6))
+    make_btn(prof_bar, "Mínimo", lambda: apply_net_profile("min"), "neutral", 10, 4, 9).pack(side="left", padx=(0, 6))
+    make_btn(prof_bar, "Diagnóstico Enlace", open_link_diagnostic, "neutral", 10, 4, 9).pack(side="left")
+    lbl_net_cnt = tk.Label(prof_bar, text="Sin escanear", bg=ELEVATED, fg=MUTED, font=("Consolas", 9), padx=8, pady=3)
     lbl_net_cnt.pack(side="right")
+    lbl_link = tk.Label(prof_bar, text="Enlace: ...", bg=ELEVATED, fg=MUTED, font=("Consolas", 9), padx=8, pady=3)
+    lbl_link.pack(side="right", padx=(0, 6))
 
     net_wrap = tk.Frame(f_net, bg=BG, highlightbackground=BORDER, highlightthickness=1)
     net_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
