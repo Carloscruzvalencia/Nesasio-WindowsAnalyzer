@@ -115,8 +115,14 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
     def refresh_link_speed():
         def worker():
             ps = (
-                "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | "
-                "Select-Object -First 1 Name, LinkSpeed | ConvertTo-Json -Compress"
+                "$rt = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1; "
+                "$ad = if ($rt) { Get-NetAdapter -InterfaceIndex $rt.ifIndex -ErrorAction SilentlyContinue } else { $null }; "
+                "if (-not $ad) { $ad = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | Select-Object -First 1 }; "
+                "if ($ad) { "
+                "  $ip = (Get-NetIPAddress -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress; "
+                "  $dns = (Get-DnsClientServerAddress -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses -join ', '; "
+                "  [pscustomobject]@{ Name=$ad.Name; Desc=$ad.InterfaceDescription; Speed=$ad.LinkSpeed; Status=$ad.Status.ToString(); Ip=$ip; Gw=if($rt){$rt.NextHop}else{''}; Dns=$dns } | ConvertTo-Json -Compress "
+                "}"
             )
             items = _parse_json_list(run_ps_capture(ps, timeout=6))
             info = items[0] if items else None
@@ -125,14 +131,24 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
                 if not parent.winfo_exists():
                     return
                 if not info:
-                    lbl_link.config(text="Enlace: N/D", bg=ELEVATED, fg=MUTED)
+                    lbl_link.config(text="Sin conexión", bg="#261316", fg=DANGER)
+                    lbl_conn_detail.config(text="Sin adaptador activo con salida a Internet", fg=DANGER)
                     return
-                spd = str(info.get("LinkSpeed") or "N/D")
+                spd = str(info.get("Speed") or "N/D")
+                ip = str(info.get("Ip") or "N/D")
+                gw = str(info.get("Gw") or "N/D")
+                dns = str(info.get("Dns") or "N/D")
+                nm = str(info.get("Name") or "Red")
+                desc = str(info.get("Desc") or "")
                 is_gbps = "gbps" in spd.lower()
                 lbl_link.config(
-                    text=f"{info.get('Name', 'ETH')}: {spd}",
+                    text=f"{nm}: {spd}",
                     bg="#132620" if is_gbps else "#241D12",
                     fg=OK if is_gbps else WARN,
+                )
+                lbl_conn_detail.config(
+                    text=f"Adaptador: {nm} ({desc})   ·   IPv4: {ip}   ·   Gateway: {gw}   ·   DNS: {dns}",
+                    fg=TEXT,
                 )
 
             root.after(0, _ui)
@@ -140,12 +156,21 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
         threading.Thread(target=worker, daemon=True).start()
 
     def open_link_diagnostic():
-        status_bar.start("Ejecutando diagnóstico de enlace y pila de red")
+        status_bar.start("Ejecutando diagnóstico de conexión a Internet y pila de red")
 
         def worker():
             ps = (
-                "Write-Output '=== ADAPTADORES FÍSICOS ==='\n"
-                "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Select-Object Name, InterfaceDescription, Status, LinkSpeed | Format-Table -AutoSize | Out-String\n"
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
+                "Write-Output '=== CONEXION ACTIVA A INTERNET ==='\n"
+                "$rt = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1\n"
+                "if ($rt) {\n"
+                "  $ad = Get-NetAdapter -InterfaceIndex $rt.ifIndex -ErrorAction SilentlyContinue\n"
+                "  $ip = (Get-NetIPAddress -InterfaceIndex $rt.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress\n"
+                "  $dns = (Get-DnsClientServerAddress -InterfaceIndex $rt.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses -join ', '\n"
+                "  [pscustomobject]@{ Adaptador=$ad.Name; Dispositivo=$ad.InterfaceDescription; Estado=$ad.Status; Velocidad=$ad.LinkSpeed; IPv4=$ip; PuertaEnlace=$rt.NextHop; DNS=$dns } | Format-List | Out-String\n"
+                "} else { Write-Output 'Sin ruta predeterminada (0.0.0.0/0) activa en este momento.' }\n"
+                "Write-Output '=== TODOS LOS ADAPTADORES DE RED ==='\n"
+                "Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object Name, InterfaceDescription, Status, LinkSpeed | Format-Table -AutoSize | Out-String\n"
                 "Write-Output '=== PROPIEDADES CLAVE (SPEED / EEE / POWER / BUFFERS) ==='\n"
                 "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object { "
                 "  Get-NetAdapterAdvancedProperty -Name $_.Name -ErrorAction SilentlyContinue | "
@@ -157,17 +182,17 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
                 "Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Psched' -ErrorAction SilentlyContinue | Select-Object NonBestEffortLimit | Format-Table -AutoSize | Out-String\n"
                 "Write-Output '=== SERVICIOS DE RED Y FILTROS (NPCAP / WINDIVERT) ==='\n"
                 "Get-Service Dhcp,Dnscache,NlaSvc,netprofm,nsi,Power,PlugPlay,LanmanWorkstation,WinHttpAutoProxySvc,npcap,WinDivert,WinDivert14 -ErrorAction SilentlyContinue | Select-Object Name, Status, StartType | Format-Table -AutoSize | Out-String\n"
-                "Write-Output 'Nota física: Si tras aplicar Máximo (Gigabit) con Auto-Negotiation el enlace sigue en 100 Mbps, revisa el cable Ethernet (Cat5e/Cat6 de 8 hilos), el conector RJ45 o el puerto del router/switch.'"
+                "Write-Output 'Nota fisica: Si tras aplicar Maximo (Gigabit) con Auto-Negotiation el enlace sigue en 100 Mbps, revisa el cable Ethernet (Cat5e/Cat6 de 8 hilos), el conector RJ45 o el puerto del router/switch.'"
             )
             out = run_ps_capture(ps, timeout=14)
 
             def _ui():
-                status_bar.finish(True, "Diagnóstico de enlace completado")
+                status_bar.finish(True, "Diagnóstico de conexión completado")
                 if not parent.winfo_exists():
                     return
                 win = tk.Toplevel(root)
-                win.title("Nesasio — Diagnóstico de Enlace Ethernet y Pila de Red")
-                win.geometry("820x520")
+                win.title("Nesasio — Diagnóstico de Conexión a Internet y Pila de Red")
+                win.geometry("840x540")
                 win.configure(bg=BG)
                 wrap = tk.Frame(win, bg=BG, highlightbackground=BORDER, highlightthickness=1)
                 wrap.pack(fill="both", expand=True, padx=12, pady=12)
@@ -253,6 +278,13 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
     lbl_net_cnt.pack(side="right")
     lbl_link = tk.Label(prof_bar, text="Enlace: ...", bg=ELEVATED, fg=MUTED, font=("Consolas", 9), padx=8, pady=3)
     lbl_link.pack(side="right", padx=(0, 6))
+
+    # Franja visible con la conexión activa a Internet (Adaptador, IPv4, Gateway, DNS)
+    conn_bar = tk.Frame(f_net, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=6)
+    conn_bar.pack(fill="x", padx=12, pady=(0, 8))
+    tk.Label(conn_bar, text="Conexión a Internet", bg=SURFACE, fg=MUTED, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 10))
+    lbl_conn_detail = tk.Label(conn_bar, text="Detectando adaptador activo...", bg=SURFACE, fg=MUTED, font=("Consolas", 9), anchor="w")
+    lbl_conn_detail.pack(side="left", fill="x", expand=True)
 
     net_wrap = tk.Frame(f_net, bg=BG, highlightbackground=BORDER, highlightthickness=1)
     net_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
@@ -392,7 +424,7 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
 
     bar_n = tk.Frame(f_net, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
     bar_n.pack(fill="x", padx=12, pady=(0, 8))
-    make_btn(bar_n, "Actualizar conexiones", scan_network, "neutral", 10, 4, 9).pack(side="left")
+    make_btn(bar_n, "Actualizar conexiones", lambda: (scan_network(), refresh_link_speed()), "neutral", 10, 4, 9).pack(side="left")
     make_btn(bar_n, "Bloquear salida (Firewall)", lambda: block_fw_selected(True), "danger", 12, 4, 9).pack(side="right", padx=(6, 0))
     make_btn(bar_n, "Desbloquear", lambda: block_fw_selected(False), "neutral", 10, 4, 9).pack(side="right")
 
