@@ -187,6 +187,7 @@ IMPACT_MAP = {
     "backgroundappglobaltoggle": "Bloquea ejecucion en segundo plano global de apps UWP",
     "turnoffwindowscopilot": "Desactiva Windows Copilot",
     "disablewindowsconsumerfeatures": "Evita instalacion automatica de apps sugeridas/bloatware",
+    "crossdeviceresume": "Desactiva 'Reanudar desde el teléfono' (Cross-Device Resume de Windows 11)",
 }
 
 CATEGORY_SETS = [

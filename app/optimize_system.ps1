@@ -419,7 +419,7 @@ if ($taskbarDaActual -ne 0) {
 
 $ifeoBase = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
 $ifeoDebugger = "$env:windir\System32\systray.exe"
-$widgetExes = @("WidgetBoard.exe", "Widgets.exe", "WidgetService.exe")
+$widgetExes = @("WidgetBoard.exe", "Widgets.exe", "WidgetService.exe", "CrossDeviceResume.exe")
 foreach ($exe in $widgetExes) {
     $exeKey = Join-Path $ifeoBase $exe
     if (-not (Test-Path $exeKey)) {

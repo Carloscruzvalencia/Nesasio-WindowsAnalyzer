@@ -731,6 +731,7 @@ def load_deter_config(base_dir):
     path = os.path.join(base_dir, "nesasio_config.json")
     default = {
         "terms_accepted_v1": False,
+        "always_stop_keys": [],
         "probalance_on": False,
         "probalance_threshold": 65,
         "cpu_rules": {},

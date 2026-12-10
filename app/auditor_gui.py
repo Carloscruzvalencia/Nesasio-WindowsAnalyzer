@@ -51,6 +51,7 @@ from win_api import (
     load_deter_config,
     query_scheduled_tasks,
     read_reg_dword,
+    read_reg_value,
     read_service_start,
     run_cmd_silent,
     run_ps_elevated,
@@ -116,6 +117,7 @@ def _vsep(parent):
 class AuditItem:
     __slots__ = (
         "active_seconds",
+        "auto_stops",
         "categoria",
         "detalle",
         "estado",
@@ -143,6 +145,7 @@ class AuditItem:
         self.detalle = ""
         self.impacto = get_item_impact(nombre, kind)
         self.inicios = 0
+        self.auto_stops = 0
         self.active_seconds = 0.0
         self.ultimo_inicio = "-"
         self.is_active_now = False
@@ -151,6 +154,7 @@ class AuditItem:
 
     def reset(self):
         self.inicios = 0
+        self.auto_stops = 0
         self.active_seconds = 0.0
         self.ultimo_inicio = "-"
         self.is_active_now = False
@@ -175,6 +179,9 @@ class AuditorApp:
         self.guardian_on = False
         self.guardian_blocks = 0
         self._guardian_cooldown = {}
+        self._cfg = load_deter_config(self.base_dir)
+        self.always_stop_keys = set(self._cfg.get("always_stop_keys", []))
+        self._always_stop_cd = {}
         self.session_start = time.monotonic()
         self.last_scan = time.monotonic()
         self.last_task_query = 0.0
@@ -612,7 +619,7 @@ class AuditorApp:
             add(s, get_service_category(s), "man", val=3)
         for s in arr("serviciosUsuario"):
             add(s, get_service_category(s), "usr", val=4)
-        for p in arr("widgetProcesos") + ["StoreExperienceHost", "SoftLandingTask", "SearchIndexer", "WinRAR"]:
+        for p in arr("widgetProcesos") + ["StoreExperienceHost", "SoftLandingTask", "SearchIndexer", "WinRAR", "CrossDeviceResume"]:
             add(p, "Proceso / App", "proc")
         for tp in arr("rutasTareas"):
             add(tp, "Tarea Programada", "task")
@@ -882,11 +889,60 @@ class AuditorApp:
 
         kinds = {it.kind for it in items}
         has_svc = bool(kinds & {"sys", "wild", "man", "usr"})
-        self.btn_sel_disable.config(state="normal" if (has_svc or bool(kinds & {"task", "reg"})) else "disabled")
+        self.btn_sel_disable.config(state="normal" if (has_svc or bool(kinds & {"task", "reg", "proc"})) else "disabled")
         self.btn_sel_manual.config(state="normal" if has_svc else "disabled")
-        self.btn_sel_auto.config(state="normal" if (has_svc or "task" in kinds) else "disabled")
+        self.btn_sel_auto.config(state="normal" if (has_svc or bool(kinds & {"task", "proc"})) else "disabled")
         self.btn_sel_stop.config(state="normal" if (has_svc or "proc" in kinds) else "disabled")
         self.btn_sel_delete.config(state="normal" if (has_svc or "reg" in kinds) else "disabled")
+
+    def _toggle_always_stop(self):
+        targets = [it for it in self._selected_items() if it.kind in ("sys", "wild", "man", "usr", "proc")]
+        if not targets:
+            return
+        all_on = all(it.key in self.always_stop_keys for it in targets)
+        with self.lock:
+            for it in targets:
+                if all_on:
+                    self.always_stop_keys.discard(it.key)
+                else:
+                    self.always_stop_keys.add(it.key)
+        self._cfg["always_stop_keys"] = sorted(self.always_stop_keys)
+        save_deter_config(self.base_dir, self._cfg)
+        names = ", ".join(it.nombre for it in targets[:5]) + ("..." if len(targets) > 5 else "")
+        if all_on:
+            self._append_log("Siempre detener (OFF)", f"Desactivado para: {names}")
+            self.status_bar.set_idle(f"Siempre detener desactivado: {names}")
+        else:
+            self._append_log("Siempre detener (ON)", f"Vigilando y deteniendo automáticamente: {names}")
+            self.status_bar.finish(True, f"Siempre detener activo para: {names}")
+        self._force_scan_now()
+
+    def _always_stop_kill(self, it, svcs, hhmmss):
+        now = time.monotonic()
+        if now - self._always_stop_cd.get(it.key, 0.0) < 2.0:
+            return
+        self._always_stop_cd[it.key] = now
+        did_act = False
+        if it.kind == "proc":
+            exe = it.nombre if it.nombre.lower().endswith(".exe") else f"{it.nombre}.exe"
+            did_act = run_cmd_silent(["taskkill.exe", "/F", "/IM", exe, "/T"])
+        elif it.kind in ("sys", "wild", "man", "usr"):
+            if it.kind == "wild":
+                needle = it.nombre.strip("*").lower()
+                matches = [v for k, v in svcs.items() if needle in k]
+            elif it.kind == "usr" or it.nombre.endswith("*"):
+                pref = it.nombre.rstrip("*").lower()
+                matches = [v for k, v in svcs.items() if k.startswith(pref)]
+            else:
+                matches = [svcs[it.nombre.lower()]] if it.nombre.lower() in svcs else []
+            for svc_name, st, _ in matches:
+                if st in (SERVICE_RUNNING, SERVICE_START_PENDING) and run_cmd_silent(["sc.exe", "stop", svc_name]):
+                    did_act = True
+        if did_act:
+            it.auto_stops += 1
+            it.inicios += 1
+            it.ultimo_inicio = hhmmss
+            self._append_log("Siempre detener (Auto-Kill)", f"Detenido automáticamente: {it.nombre} (total detenciones: {it.auto_stops})")
 
     def _on_right_click(self, ev):
         rid = self.tree.identify_row(ev.y)
@@ -901,13 +957,19 @@ class AuditorApp:
         suffix = f" ({len(items)})" if len(items) > 1 else ""
         kinds = {it.kind for it in items}
         has_svc = bool(kinds & {"sys", "wild", "man", "usr"})
+        killables = [it for it in items if it.kind in ("sys", "wild", "man", "usr", "proc")]
         m = tk.Menu(self.root, tearoff=0, bg=SURFACE, fg=TEXT, activebackground=ACCENT, activeforeground="#FFFFFF")
-        if has_svc or (kinds & {"task", "reg"}):
+        if killables:
+            all_as = all(it.key in self.always_stop_keys for it in killables)
+            lbl_as = f"Desactivar 'Siempre detener'{suffix}" if all_as else f"Siempre detener (Auto-Kill){suffix}"
+            m.add_command(label=lbl_as, command=self._toggle_always_stop)
+            m.add_separator()
+        if has_svc or (kinds & {"task", "reg", "proc"}):
             m.add_command(label=f"Deshabilitar{suffix}", command=self._act_disable)
         if has_svc:
             m.add_command(label=f"Poner en Manual{suffix}", command=self._act_manual)
-        if has_svc or "task" in kinds:
-            m.add_command(label=f"Habilitar Automático{suffix}", command=self._act_enable)
+        if has_svc or (kinds & {"task", "proc"}):
+            m.add_command(label=f"Habilitar{suffix}", command=self._act_enable)
         if has_svc or "proc" in kinds:
             m.add_command(label=f"Detener{suffix}", command=self._act_stop)
         if has_svc or "reg" in kinds:
@@ -943,6 +1005,14 @@ class AuditorApp:
                 if it.kind == "usr":
                     ps += f"; reg.exe add 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\{tpl}' /v Start /t REG_DWORD /d 4 /f | Out-Null"
                 cmds.append(ps)
+            elif it.kind == "proc":
+                exe = it.nombre if it.nombre.lower().endswith(".exe") else f"{it.nombre}.exe"
+                exe_esc = exe.replace("'", "''")
+                cmds.append(
+                    f"taskkill.exe /F /IM '{exe_esc}' /T 2>$null | Out-Null; "
+                    f"reg.exe add 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\{exe_esc}' /v Debugger /t REG_SZ /d 'C:\\Windows\\System32\\systray.exe' /f | Out-Null; "
+                    f"Write-Output '[OK] Proceso bloqueado (IFEO): {exe_esc}'"
+                )
             elif it.kind == "task":
                 cmds.append(f"Get-ScheduledTask -TaskPath '{it.nombre.rstrip(chr(92))}\\*' -ErrorAction SilentlyContinue | Disable-ScheduledTask | Out-Null; Write-Output '[OK] Deshabilitada ruta: {it.nombre}'")
             elif it.kind == "reg" and it.extra_path:
@@ -980,6 +1050,13 @@ class AuditorApp:
                 if it.kind == "usr":
                     ps += f"; reg.exe add 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\{it.nombre}' /v Start /t REG_DWORD /d 2 /f | Out-Null"
                 cmds.append(ps)
+            elif it.kind == "proc":
+                exe = it.nombre if it.nombre.lower().endswith(".exe") else f"{it.nombre}.exe"
+                exe_esc = exe.replace("'", "''")
+                cmds.append(
+                    f"reg.exe delete 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\{exe_esc}' /v Debugger /f 2>$null | Out-Null; "
+                    f"Write-Output '[OK] Proceso desbloqueado (IFEO): {exe_esc}'"
+                )
             elif it.kind == "task":
                 cmds.append(f"Get-ScheduledTask -TaskPath '{it.nombre.rstrip(chr(92))}\\*' -ErrorAction SilentlyContinue | Enable-ScheduledTask | Out-Null; Write-Output '[OK] Habilitada ruta: {it.nombre}'")
         self._run_batch(f"Habilitar {len(cmds)} elemento(s)", cmds)
@@ -1045,14 +1122,23 @@ class AuditorApp:
                 with self.lock:
                     for it in self.items:
                         active, re_en, est, det = self._eval_item(it, svcs, procs)
-                        if active and not it.was_active:
-                            it.inicios += 1
-                            it.ultimo_inicio = hhmmss
+                        is_always = it.key in self.always_stop_keys
+                        if is_always and active:
+                            self._always_stop_kill(it, svcs, hhmmss)
+                            est = f"Auto-deteniendo ({it.auto_stops})"
+                            det = f"Siempre detener activo · {it.auto_stops} detención(es)"
+                        else:
+                            if active and not it.was_active:
+                                it.inicios += 1
+                                it.ultimo_inicio = hhmmss
+                            if is_always:
+                                est = f"Siempre detener ({it.auto_stops})"
+                                det = f"Vigilado (Auto-Kill) · {det}"
                         if active:
                             it.active_seconds += delta
                         it.was_active = it.is_active_now = active
                         it.is_re_enabled, it.estado, it.detalle = re_en, est, det
-                        if self.guardian_on and active and it.kind in ("sys", "wild", "usr", "proc"):
+                        if self.guardian_on and active and not is_always and it.kind in ("sys", "wild", "usr", "proc"):
                             self._guardian_neutralize(it, svcs)
             time.sleep(1.0)
 
@@ -1075,7 +1161,13 @@ class AuditorApp:
             return active, re_en, est, det
         if it.kind == "proc":
             pids = procs.get(it.nombre.lower())
-            return (True, False, "ACTIVO", "PID: " + ", ".join(map(str, pids[:4]))) if pids else (False, False, "Detenido", "Sin procesos")
+            if pids:
+                return True, False, "ACTIVO", "PID: " + ", ".join(map(str, pids[:4]))
+            exe = it.nombre if it.nombre.lower().endswith(".exe") else f"{it.nombre}.exe"
+            dbg = read_reg_value(rf"HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{exe}", "Debugger")
+            if dbg:
+                return False, False, "Detenido (Bloqueado IFEO)", "IFEO Debugger activo"
+            return False, False, "Detenido", "Sin procesos"
         if it.kind == "task":
             issues = self.cached_tasks.get(it.nombre, [])
             if not issues:
