@@ -42,8 +42,23 @@ kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
 kernel32.GetProcessHandleCount.restype = wintypes.BOOL
+kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+kernel32.TerminateProcess.restype = wintypes.BOOL
 kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
 kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+
+
+def terminate_pid(pid):
+    """Termina un proceso directamente vía Win32 TerminateProcess (más rápido y fiable que taskkill)."""
+    if not pid:
+        return False
+    hp = kernel32.OpenProcess(0x0001, False, int(pid))  # PROCESS_TERMINATE
+    if not hp:
+        return False
+    try:
+        return bool(kernel32.TerminateProcess(hp, 1))
+    finally:
+        kernel32.CloseHandle(hp)
 
 
 def get_process_exe_path(pid):

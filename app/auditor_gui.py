@@ -57,6 +57,7 @@ from win_api import (
     run_ps_elevated,
     save_deter_config,
     shell32,
+    terminate_pid,
     test_https_443,
 )
 
@@ -900,12 +901,33 @@ class AuditorApp:
         if not targets:
             return
         all_on = all(it.key in self.always_stop_keys for it in targets)
+        if (
+            not all_on
+            and any(it.kind != "proc" for it in targets)
+            and not is_admin()
+            and messagebox.askyesno(
+                "Permisos de Administrador recomendados",
+                "Para detener servicios de Windows automáticamente en silencio con 'Siempre detener', Nesasio necesita ejecutarse como Administrador.\n\n¿Reiniciar ahora como Administrador?",
+            )
+        ):
+            for it in targets:
+                self.always_stop_keys.add(it.key)
+            self._cfg["always_stop_keys"] = sorted(self.always_stop_keys)
+            save_deter_config(self.base_dir, self._cfg)
+            pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+            exe = pyw if os.path.exists(pyw) else sys.executable
+            script = os.path.abspath(__file__)
+            if shell32.ShellExecuteW(None, "runas", exe, f'-B "{script}"', self.base_dir, 1) > 32:
+                self._on_close()
+            return
+
         with self.lock:
             for it in targets:
                 if all_on:
                     self.always_stop_keys.discard(it.key)
                 else:
                     self.always_stop_keys.add(it.key)
+                    self._always_stop_cd.pop(it.key, None)
         self._cfg["always_stop_keys"] = sorted(self.always_stop_keys)
         save_deter_config(self.base_dir, self._cfg)
         names = ", ".join(it.nombre for it in targets[:5]) + ("..." if len(targets) > 5 else "")
@@ -915,17 +937,33 @@ class AuditorApp:
         else:
             self._append_log("Siempre detener (ON)", f"Vigilando y deteniendo automáticamente: {names}")
             self.status_bar.finish(True, f"Siempre detener activo para: {names}")
+            # Ejecutar parada inmediata en hilo aparte para no bloquear UI
+            def _kill_now():
+                svcs, procs = get_all_services(), get_all_processes()
+                hhmmss = time.strftime("%H:%M:%S")
+                with self.lock:
+                    for it in targets:
+                        self._always_stop_kill(it, svcs, procs, hhmmss)
+                self._force_scan_now()
+
+            threading.Thread(target=_kill_now, daemon=True).start()
+            return
         self._force_scan_now()
 
-    def _always_stop_kill(self, it, svcs, hhmmss):
+    def _always_stop_kill(self, it, svcs, procs, hhmmss):
         now = time.monotonic()
-        if now - self._always_stop_cd.get(it.key, 0.0) < 2.0:
+        if now - self._always_stop_cd.get(it.key, 0.0) < 1.5:
             return
         self._always_stop_cd[it.key] = now
         did_act = False
         if it.kind == "proc":
-            exe = it.nombre if it.nombre.lower().endswith(".exe") else f"{it.nombre}.exe"
-            did_act = run_cmd_silent(["taskkill.exe", "/F", "/IM", exe, "/T"])
+            pids = procs.get(it.nombre.lower(), [])
+            for pid in pids:
+                if terminate_pid(pid):
+                    did_act = True
+            if not did_act:
+                exe = it.nombre if it.nombre.lower().endswith(".exe") else f"{it.nombre}.exe"
+                did_act = run_cmd_silent(["taskkill.exe", "/F", "/IM", exe, "/T"])
         elif it.kind in ("sys", "wild", "man", "usr"):
             if it.kind == "wild":
                 needle = it.nombre.strip("*").lower()
@@ -1008,8 +1046,14 @@ class AuditorApp:
             elif it.kind == "proc":
                 exe = it.nombre if it.nombre.lower().endswith(".exe") else f"{it.nombre}.exe"
                 exe_esc = exe.replace("'", "''")
+                extra = ""
+                if it.nombre.lower() == "crossdeviceresume":
+                    extra = (
+                        "reg.exe add 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\CrossDeviceResume\\Configuration' /v IsResumeAllowed /t REG_DWORD /d 0 /f | Out-Null; "
+                        "reg.exe add 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\CrossDeviceResume\\Configuration' /v IsOneDriveResumeAllowed /t REG_DWORD /d 0 /f | Out-Null; "
+                    )
                 cmds.append(
-                    f"taskkill.exe /F /IM '{exe_esc}' /T 2>$null | Out-Null; "
+                    f"taskkill.exe /F /IM '{exe_esc}' /T 2>$null | Out-Null; {extra}"
                     f"reg.exe add 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\{exe_esc}' /v Debugger /t REG_SZ /d 'C:\\Windows\\System32\\systray.exe' /f | Out-Null; "
                     f"Write-Output '[OK] Proceso bloqueado (IFEO): {exe_esc}'"
                 )
@@ -1124,7 +1168,7 @@ class AuditorApp:
                         active, re_en, est, det = self._eval_item(it, svcs, procs)
                         is_always = it.key in self.always_stop_keys
                         if is_always and active:
-                            self._always_stop_kill(it, svcs, hhmmss)
+                            self._always_stop_kill(it, svcs, procs, hhmmss)
                             est = f"Auto-deteniendo ({it.auto_stops})"
                             det = f"Siempre detener activo · {it.auto_stops} detención(es)"
                         else:
