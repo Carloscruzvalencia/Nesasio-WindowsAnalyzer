@@ -27,6 +27,7 @@ from win_api import (
     get_process_exe_path,
     get_process_gpu_usage,
     get_process_priority,
+    get_running_services_by_pid,
     get_system_processes_snapshot,
     get_tcp_connections_by_pid,
     load_deter_config,
@@ -38,11 +39,17 @@ from win_api import (
 )
 
 PROTECTED_PROCS = {
-    "system", "idle", "registry", "smss", "csrss", "wininit", "services",
+    "system", "idle", "system idle process", "secure system", "registry",
+    "memory compression", "smss", "csrss", "wininit", "services",
     "lsass", "lsaiso", "svchost", "winlogon", "dwm", "fontdrvhost",
-    "memory compression", "audiodg", "msmpeng", "securityhealthservice",
-    "explorer", "python", "pythonw",
+    "audiodg", "msmpeng", "mpdefendercoreservice", "nissrv",
+    "securityhealthservice", "explorer", "python", "pythonw",
 }
+
+
+def _is_protected_name(name):
+    low = name.lower()
+    return low in PROTECTED_PROCS or low.startswith("svchost [")
 
 
 def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab_active):
@@ -275,7 +282,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
             messagebox.showinfo("Sin selección", "Selecciona un proceso de la lista.")
             return
         name = sel[0]
-        if name in PROTECTED_PROCS:
+        if _is_protected_name(name):
             messagebox.showwarning("Proceso protegido", f"'{name}' es crítico del sistema y no debe cerrarse.")
             return
         if not messagebox.askyesno("Cerrar proceso", f"¿Cerrar todas las instancias de '{name}.exe'?"):
@@ -403,7 +410,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
             messagebox.showinfo("Sin selección", "Selecciona un proceso de la lista.")
             return
         pname = sel[0]
-        if pname in PROTECTED_PROCS:
+        if _is_protected_name(pname):
             messagebox.showwarning("Proceso protegido", f"'{pname}' es un proceso crítico del sistema.")
             return
         prio = prio_var.get()
@@ -451,7 +458,18 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
         while not state["closing"]:
             try:
                 now = time.monotonic()
-                procs, pid_stats = get_system_processes_snapshot()
+                raw_procs, pid_stats = get_system_processes_snapshot()
+                svcs_by_pid = get_running_services_by_pid()
+                # Desglosar cada svchost por sus servicios de Windows/Microsoft (evita ocultar servicios internos)
+                procs = {}
+                for pname, pids in raw_procs.items():
+                    if pname == "svchost":
+                        for spid in pids:
+                            s_list = svcs_by_pid.get(spid)
+                            lbl = f"svchost [{', '.join(s_list[:3])}{' +' + str(len(s_list) - 3) if len(s_list) > 3 else ''}]" if s_list else f"svchost [PID {spid}]"
+                            procs[lbl] = [spid]
+                    else:
+                        procs[pname] = pids
                 fg_pid = get_foreground_pid()
                 thr = cfg.get("probalance_threshold", 65)
                 tcp_map = get_tcp_connections_by_pid()
@@ -495,7 +513,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                                 if prev and (now - prev[1]) > 0.2:
                                     pct = ((ct - prev[0]) / ((now - prev[1]) * cpu_count)) * 100.0
                                     p_sum += max(0.0, min(100.0, pct))
-                                    if cfg.get("probalance_on") and pname not in PROTECTED_PROCS and pname not in cfg.get("cpu_rules", {}):
+                                    if cfg.get("probalance_on") and not _is_protected_name(pname) and pname not in cfg.get("cpu_rules", {}):
                                         if pct >= thr and pid != fg_pid and pid not in state["pb_restrained"]:
                                             if set_process_priority(pid, "BelowNormal"):
                                                 state["pb_restrained"][pid] = pname
@@ -539,14 +557,22 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                                     if r_st == "ESTABLISHED":
                                         break
                         if main_pid and main_pid not in state["exe_cache"]:
-                            state["exe_cache"][main_pid] = get_process_exe_path(main_pid) or "-"
+                            ep = get_process_exe_path(main_pid)
+                            if not ep:
+                                if pname.startswith("svchost ["):
+                                    ep = r"C:\Windows\System32\svchost.exe"
+                                elif _is_protected_name(pname):
+                                    ep = "(Kernel / Servicio protegido Windows)"
+                                else:
+                                    ep = "-"
+                            state["exe_cache"][main_pid] = ep
                         exe_path = state["exe_cache"].get(main_pid, "-")
 
                         cpu_v = new_pct.get(pname, 0.0)
                         gpu_v = round(min(100.0, sum(gpu_map.get(pid, 0.0) for pid in pids)), 1)
                         rmeta = cfg.get("cpu_rules", {}).get(pname)
                         pb_on = any(pid in state["pb_restrained"] for pid in pids)
-                        is_prot = pname in PROTECTED_PROCS
+                        is_prot = _is_protected_name(pname)
                         pl = pname.lower()
                         fw_o, fw_i = pl in state["fw_out"], pl in state["fw_in"]
                         if fw_o and fw_i:

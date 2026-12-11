@@ -222,6 +222,29 @@ def _make_props():
     return p
 
 
+def parse_kernel_net_event(ev_id, buf):
+    """Parsea un payload binario de Microsoft-Windows-Kernel-Network.
+    Devuelve (pid, size, is_send, remote_ep, proto) o None si no es evento de datos.
+    """
+    if ev_id not in _ALL_IDS or len(buf) < 8:
+        return None
+    pid, size = struct.unpack_from("<II", buf, 0)
+    if pid == 0 or size == 0:
+        return None
+    is_send = ev_id in _SEND_IDS
+    ep = None
+    if ev_id in _IPV6_IDS and len(buf) >= 42:
+        rip = socket.inet_ntop(socket.AF_INET6, buf[8:24])
+        rport = struct.unpack_from(">H", buf, 40)[0]
+        ep = f"[{rip}]:{rport}"
+    elif ev_id not in _IPV6_IDS and len(buf) >= 18:
+        rip = socket.inet_ntoa(buf[8:12])
+        rport = struct.unpack_from(">H", buf, 16)[0]
+        ep = f"{rip}:{rport}"
+    proto = "UDP/QUIC" if ev_id in _UDP_IDS else "ESTABLISHED"
+    return pid, size, is_send, ep, proto
+
+
 class EtwNetworkMonitor:
     """Monitor de red de kernel (ETW Microsoft-Windows-Kernel-Network): mide TCP + UDP (QUIC/HTTP3) por PID sin disco."""
 
@@ -268,20 +291,10 @@ class EtwNetworkMonitor:
                 if ulen < 8 or not rec.UserData:
                     return
                 buf = ctypes.string_at(rec.UserData, min(ulen, 48))
-                pid, size = struct.unpack_from("<II", buf, 0)
-                if pid == 0 or size == 0:
+                parsed = parse_kernel_net_event(ev_id, buf)
+                if not parsed:
                     return
-                is_send = ev_id in _SEND_IDS
-                ep = None
-                if ev_id in _IPV6_IDS and len(buf) >= 42:
-                    rip = socket.inet_ntop(socket.AF_INET6, buf[8:24])
-                    rport = struct.unpack_from(">H", buf, 40)[0]
-                    ep = f"[{rip}]:{rport}"
-                elif ev_id not in _IPV6_IDS and len(buf) >= 18:
-                    rip = socket.inet_ntoa(buf[8:12])
-                    rport = struct.unpack_from(">H", buf, 16)[0]
-                    ep = f"{rip}:{rport}"
-                proto = "UDP/QUIC" if ev_id in _UDP_IDS else "ESTABLISHED"
+                pid, size, is_send, ep, proto = parsed
                 with self._lock:
                     tot = self._pid_totals.get(pid)
                     if tot is None:

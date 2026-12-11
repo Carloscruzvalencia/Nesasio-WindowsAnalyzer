@@ -51,6 +51,7 @@ from win_api import (
     read_reg_dword,
     read_reg_value,
     read_service_start,
+    require_admin_or_relaunch,
     run_cmd_silent,
     run_ps_elevated,
     save_deter_config,
@@ -1246,6 +1247,8 @@ class AuditorApp:
 
 
 if __name__ == "__main__":
+    if not require_admin_or_relaunch(__file__):
+        sys.exit(0)
     _base = os.path.dirname(os.path.abspath(__file__))
     _cfg = load_deter_config(_base)
     root = tk.Tk()

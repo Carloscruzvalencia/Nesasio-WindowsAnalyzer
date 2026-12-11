@@ -8,6 +8,7 @@ import socket
 import ssl
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import winreg
@@ -124,11 +125,64 @@ class _SystemProcessInfo(ctypes.Structure):
     ]
 
 
+class _Luid(ctypes.Structure):
+    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+
+class _LuidAndAttributes(ctypes.Structure):
+    _fields_ = [("Luid", _Luid), ("Attributes", wintypes.DWORD)]
+
+
+class _TokenPrivileges(ctypes.Structure):
+    _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Privileges", _LuidAndAttributes * 1)]
+
+
+advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+advapi32.OpenProcessToken.restype = wintypes.BOOL
+advapi32.LookupPrivilegeValueW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(_Luid)]
+advapi32.LookupPrivilegeValueW.restype = wintypes.BOOL
+advapi32.AdjustTokenPrivileges.argtypes = [
+    wintypes.HANDLE, wintypes.BOOL, ctypes.POINTER(_TokenPrivileges),
+    wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+]
+advapi32.AdjustTokenPrivileges.restype = wintypes.BOOL
+kernel32.GetCurrentProcess.argtypes = []
+kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+
+
 def is_admin():
     try:
         return bool(shell32.IsUserAnAdmin())
     except OSError:
         return False
+
+
+def enable_debug_privilege():
+    """Activa SeDebugPrivilege en el token actual (si es Admin) para inspeccionar servicios SYSTEM/Session 0."""
+    tok = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0028, ctypes.byref(tok)):  # ADJUST_PRIVILEGES | QUERY
+        return False
+    try:
+        luid = _Luid()
+        if not advapi32.LookupPrivilegeValueW(None, "SeDebugPrivilege", ctypes.byref(luid)):
+            return False
+        tp = _TokenPrivileges()
+        tp.PrivilegeCount = 1
+        tp.Privileges[0].Luid = luid
+        tp.Privileges[0].Attributes = 0x00000002  # SE_PRIVILEGE_ENABLED
+        return bool(advapi32.AdjustTokenPrivileges(tok, False, ctypes.byref(tp), 0, None, None))
+    finally:
+        kernel32.CloseHandle(tok)
+
+
+def require_admin_or_relaunch(script_path):
+    """Obliga a ejecutar Nesasio como Administrador (salvo en pruebas headless con NESASIO_NO_ELEVATE=1)."""
+    if is_admin() or os.environ.get("NESASIO_NO_ELEVATE") == "1":
+        enable_debug_privilege()
+        return True
+    params = f'-B "{os.path.abspath(script_path)}"'
+    rc = shell32.ShellExecuteW(None, "runas", sys.executable, params, os.path.dirname(os.path.abspath(script_path)), 1)
+    return rc <= 32
 
 
 def get_system_processes_snapshot():
@@ -348,14 +402,14 @@ def get_all_services():
     try:
         needed, count, resume = wintypes.DWORD(0), wintypes.DWORD(0), wintypes.DWORD(0)
         advapi32.EnumServicesStatusExW(
-            scm, 0, 0x30, 0x03, None, 0,
+            scm, 0, 0x3B, 0x03, None, 0,
             ctypes.byref(needed), ctypes.byref(count), ctypes.byref(resume), None,
         )
         if not needed.value:
             return result
         buf = (ctypes.c_byte * needed.value)()
         if not advapi32.EnumServicesStatusExW(
-            scm, 0, 0x30, 0x03, ctypes.byref(buf), needed.value,
+            scm, 0, 0x3B, 0x03, ctypes.byref(buf), needed.value,
             ctypes.byref(needed), ctypes.byref(count), ctypes.byref(resume), None,
         ):
             return result
@@ -367,6 +421,17 @@ def get_all_services():
     finally:
         advapi32.CloseServiceHandle(scm)
     return result
+
+
+def get_running_services_by_pid():
+    """Devuelve {pid: [ServiceName, ...]} para todos los servicios activos (incluidos protegidos y de usuario)."""
+    by_pid = {}
+    for name, st, pid in get_all_services().values():
+        if pid and st == SERVICE_RUNNING:
+            by_pid.setdefault(int(pid), []).append(name)
+    for lst in by_pid.values():
+        lst.sort(key=str.lower)
+    return by_pid
 
 
 def get_all_processes():
