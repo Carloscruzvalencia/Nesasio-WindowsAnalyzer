@@ -583,6 +583,85 @@ def set_process_affinity(pid, mask):
         kernel32.CloseHandle(hp)
 
 
+class _IoCounters(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_ulonglong),
+        ("WriteOperationCount", ctypes.c_ulonglong),
+        ("OtherOperationCount", ctypes.c_ulonglong),
+        ("ReadTransferCount", ctypes.c_ulonglong),
+        ("WriteTransferCount", ctypes.c_ulonglong),
+        ("OtherTransferCount", ctypes.c_ulonglong),
+    ]
+
+
+kernel32.GetProcessIoCounters.argtypes = [wintypes.HANDLE, ctypes.POINTER(_IoCounters)]
+kernel32.GetProcessIoCounters.restype = wintypes.BOOL
+
+
+def get_process_io_bytes(pid):
+    """Devuelve (read_bytes, write_bytes) acumulados del proceso vía Win32 GetProcessIoCounters."""
+    if not pid:
+        return None
+    hp = kernel32.OpenProcess(0x1000, False, int(pid))
+    if not hp:
+        return None
+    try:
+        io_c = _IoCounters()
+        if kernel32.GetProcessIoCounters(hp, ctypes.byref(io_c)):
+            return int(io_c.ReadTransferCount), int(io_c.WriteTransferCount)
+        return None
+    finally:
+        kernel32.CloseHandle(hp)
+
+
+def get_tcp_connections_by_pid():
+    """Devuelve {pid: (remote_endpoint, state)} leyendo netstat.exe -ano -p tcp."""
+    by_pid = {}
+    try:
+        cp = subprocess.run(
+            ["netstat.exe", "-ano", "-p", "tcp"],
+            check=False, capture_output=True, text=True, encoding="oem", errors="replace",
+            timeout=6, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        for line in cp.stdout.splitlines():
+            parts = line.split()
+            if len(parts) < 5 or parts[0].upper() != "TCP":
+                continue
+            local_ep, remote_ep, st_raw, pid_s = parts[1], parts[2], parts[3].upper(), parts[4]
+            if not pid_s.isdigit():
+                continue
+            pid = int(pid_s)
+            if pid == 0:
+                continue
+            if "ESTAB" in st_raw:
+                st = "ESTABLISHED"
+            elif "LISTEN" in st_raw or "ESCUCH" in st_raw:
+                st = "LISTENING"
+            elif "SYN" in st_raw:
+                st = "SYN_SENT"
+            elif "CLOSE" in st_raw or "CERR" in st_raw:
+                st = "CLOSE_WAIT"
+            else:
+                continue
+            ep = remote_ep if st != "LISTENING" else f"(Escucha) {local_ep}"
+            prev = by_pid.get(pid)
+            if not prev or (prev[1] != "ESTABLISHED" and st == "ESTABLISHED"):
+                by_pid[pid] = (ep, st)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return by_pid
+
+
+def format_rate(bps):
+    if bps <= 0:
+        return "0 B/s"
+    for unit in ("B/s", "KB/s", "MB/s", "GB/s"):
+        if bps < 1024.0:
+            return f"{int(bps)} {unit}" if unit == "B/s" else f"{bps:.1f} {unit}"
+        bps /= 1024.0
+    return f"{bps:.1f} TB/s"
+
+
 def get_process_gpu_usage():
     """Devuelve {pid: gpu_pct} leyendo los contadores nativos de GPU de Windows 10/11."""
     import re

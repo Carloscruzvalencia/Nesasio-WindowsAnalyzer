@@ -14,7 +14,6 @@ from catalogs import (
     get_net_sync_status,
     get_service_category,
 )
-from network_hardware_panel import build_net_hw_tab
 from panels import (
     ACCENT,
     BG,
@@ -303,7 +302,6 @@ class AuditorApp:
         for tid, title in [
             ("audit", "Auditoría"),
             ("perf", "Rendimiento"),
-            ("nethw", "Red y Sistema"),
             ("tweaks", "Tweaks"),
             ("apps", "Apps"),
         ]:
@@ -333,15 +331,12 @@ class AuditorApp:
         self._tab_frames = {
             "audit": tk.Frame(body, bg=BG),
             "perf": tk.Frame(body, bg=BG),
-            "nethw": tk.Frame(body, bg=BG),
             "tweaks": tk.Frame(body, bg=BG),
             "apps": tk.Frame(body, bg=BG),
         }
 
         self._build_audit_tab(self._tab_frames["audit"])
         self._perf_shutdown = build_performance_tab(self._tab_frames["perf"], self.root, self.base_dir, self.status_bar, self._append_log, lambda: self._active_tab == "perf")
-        self._nethw_open = build_net_hw_tab(self._tab_frames["nethw"], self.root, self.base_dir, self.status_bar, on_health_change=self._update_health_hint)
-        self._nethw_loaded = False
         build_tweaks_tab(self._tab_frames["tweaks"], self.root, self.base_dir, self.status_bar, self._append_log)
         self._apps_scan = build_apps_tab(self._tab_frames["apps"], self.root, self.base_dir, self.status_bar)
         self._apps_loaded = False
@@ -361,8 +356,7 @@ class AuditorApp:
                 self._tab_lines[k].config(bg=SURFACE)
         idle_msgs = {
             "audit": "Auditando servicios cada 1s",
-            "perf": "Rendimiento en vivo (Handles · CPU · GPU · RAM · ProBalance)",
-            "nethw": "Monitor de Red, SMART y Drivers listo",
+            "perf": "Rendimiento en vivo (Envío · Recepción · Handles · CPU · GPU · RAM · TCP)",
             "tweaks": "Tweaks de sistema listos",
             "apps": "Desinstalador de apps y actualizador listos",
         }
@@ -370,9 +364,6 @@ class AuditorApp:
         if tid == "apps" and not self._apps_loaded:
             self._apps_loaded = True
             self._apps_scan()
-        elif tid == "nethw" and not self._nethw_loaded:
-            self._nethw_loaded = True
-            self._nethw_open()
 
     def _build_audit_tab(self, tab):
         # Toolbar en 3 grupos separados por divisores de 1px (#262B36)
