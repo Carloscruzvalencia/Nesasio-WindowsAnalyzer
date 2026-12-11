@@ -21,7 +21,9 @@ from tray_icon import TrayMonitorIcon
 from win_api import (
     PRIORITY_CLASSES,
     format_bytes,
+    format_speed_bps,
     get_all_processes,
+    get_hardware_net_bytes,
     get_process_exe_path,
     get_process_gpu_usage,
     get_process_priority,
@@ -78,6 +80,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active, on_
         "paused": False,
         "prev_cpu": {},       # pid -> (cpu_sec, mono_sec)
         "prev_pid_net": {},   # pid -> (tx_seen, rx_seen)
+        "prev_hw_net": get_hardware_net_bytes(),  # (out_bytes, in_bytes) exactos de tarjeta física
         "max_net_bps": 0.0,   # velocidad máxima de red observada (bytes/s)
         "last_net_tick": time.monotonic(),
         "exe_cache": {},      # pid -> path
@@ -469,7 +472,6 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active, on_
                 # 2. CPU %, Handles, RAM privada, Red TCP/UDP (ETW) y Disco E/S (sin red)
                 new_pct, new_tx, new_rx, new_disk = {}, {}, {}, {}
                 h_by_proc, ram_by_proc = {}, {}
-                tick_net_delta = 0
                 tot_disk_rd, tot_disk_wr = 0, 0
                 alive_pids = set()
                 for pname, pids in procs.items():
@@ -484,7 +486,6 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active, on_
                             d_tx = max(0, net_b[0] - p_tx)
                             d_rx = max(0, net_b[1] - p_rx)
                             if d_tx or d_rx:
-                                tick_net_delta += d_tx + d_rx
                                 net_store.add_tx_rx(pname, d_tx, d_rx)
                                 state["prev_pid_net"][pid] = (net_b[0], net_b[1])
                         st_info = pid_stats.get(pid)
@@ -512,14 +513,19 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active, on_
                 net_store.flush()
                 dt_net = max(0.5, now - state["last_net_tick"])
                 state["last_net_tick"] = now
-                cur_bps = tick_net_delta / dt_net
+                hw_out, hw_in = get_hardware_net_bytes()
+                p_hw_out, p_hw_in = state["prev_hw_net"]
+                state["prev_hw_net"] = (hw_out, hw_in)
+                hw_d_out = max(0, hw_out - p_hw_out) if p_hw_out else 0
+                hw_d_in = max(0, hw_in - p_hw_in) if p_hw_in else 0
+                cur_bps = (hw_d_out + hw_d_in) / dt_net
                 state["max_net_bps"] = max(state["max_net_bps"], cur_bps)
                 day_tx, day_rx = net_store.get_today_tx_rx()
                 disk_wr_clean = max(0, tot_disk_wr - sum(new_tx.values()))
                 disk_rd_clean = max(0, tot_disk_rd - sum(new_rx.values()))
                 tray.update_tooltip(
-                    f"Vel Máx: {format_bytes(state['max_net_bps'])}/s\n"
-                    f"Vel Act: {format_bytes(cur_bps)}/s\n"
+                    f"Vel Máx: {format_speed_bps(state['max_net_bps'])}\n"
+                    f"Vel Act: {format_speed_bps(cur_bps)}\n"
                     f"Red Env: {format_bytes(day_tx)} | Rec: {format_bytes(day_rx)}\n"
                     f"Disco Esc: {format_bytes(disk_wr_clean)} | Lec: {format_bytes(disk_rd_clean)}"
                 )

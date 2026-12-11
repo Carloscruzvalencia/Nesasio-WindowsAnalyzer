@@ -216,9 +216,9 @@ def _make_props():
     p.Props.Wnode.BufferSize = ctypes.sizeof(_EventTraceProperties)
     p.Props.Wnode.Flags = 0x00020000  # WNODE_FLAG_TRACED_GUID
     p.Props.Wnode.ClientContext = 1
-    p.Props.BufferSize = 64
-    p.Props.MinimumBuffers = 4
-    p.Props.MaximumBuffers = 16
+    p.Props.BufferSize = 256
+    p.Props.MinimumBuffers = 8
+    p.Props.MaximumBuffers = 64
     p.Props.LogFileMode = EVENT_TRACE_REAL_TIME_MODE
     p.Props.FlushTimer = 1
     p.Props.LoggerNameOffset = ctypes.sizeof(_EventTracePropertiesBase)

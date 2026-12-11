@@ -711,6 +711,101 @@ class _MibTcp6RowOwnerPid(ctypes.Structure):
     ]
 
 
+class _Guid(ctypes.Structure):
+    _fields_ = [
+        ("Data1", wintypes.DWORD),
+        ("Data2", wintypes.WORD),
+        ("Data3", wintypes.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class _MibIfRow2(ctypes.Structure):
+    _fields_ = [
+        ("InterfaceLuid", ctypes.c_ulonglong),
+        ("InterfaceIndex", wintypes.ULONG),
+        ("InterfaceGuid", _Guid),
+        ("Alias", wintypes.WCHAR * 257),
+        ("Description", wintypes.WCHAR * 257),
+        ("PhysicalAddressLength", wintypes.ULONG),
+        ("PhysicalAddress", ctypes.c_ubyte * 32),
+        ("PermanentPhysicalAddress", ctypes.c_ubyte * 32),
+        ("Mtu", wintypes.ULONG),
+        ("Type", wintypes.ULONG),
+        ("TunnelType", wintypes.ULONG),
+        ("MediaType", wintypes.ULONG),
+        ("PhysicalMediumType", wintypes.ULONG),
+        ("AccessType", wintypes.ULONG),
+        ("DirectionType", wintypes.ULONG),
+        ("InterfaceAndOperStatusFlags", ctypes.c_ubyte),
+        ("OperStatus", wintypes.ULONG),
+        ("AdminStatus", wintypes.ULONG),
+        ("MediaConnectState", wintypes.ULONG),
+        ("NetworkGuid", _Guid),
+        ("ConnectionType", wintypes.ULONG),
+        ("TransmitLinkSpeed", ctypes.c_ulonglong),
+        ("ReceiveLinkSpeed", ctypes.c_ulonglong),
+        ("InOctets", ctypes.c_ulonglong),
+        ("InUcastPkts", ctypes.c_ulonglong),
+        ("InNUcastPkts", ctypes.c_ulonglong),
+        ("InDiscards", ctypes.c_ulonglong),
+        ("InErrors", ctypes.c_ulonglong),
+        ("InUnknownProtos", ctypes.c_ulonglong),
+        ("InUcastOctets", ctypes.c_ulonglong),
+        ("InMulticastOctets", ctypes.c_ulonglong),
+        ("InBroadcastOctets", ctypes.c_ulonglong),
+        ("OutOctets", ctypes.c_ulonglong),
+        ("OutUcastPkts", ctypes.c_ulonglong),
+        ("OutNUcastPkts", ctypes.c_ulonglong),
+        ("OutDiscards", ctypes.c_ulonglong),
+        ("OutErrors", ctypes.c_ulonglong),
+        ("OutUcastOctets", ctypes.c_ulonglong),
+        ("OutMulticastOctets", ctypes.c_ulonglong),
+        ("OutBroadcastOctets", ctypes.c_ulonglong),
+        ("OutQLen", ctypes.c_ulonglong),
+    ]
+
+
+iphlpapi.GetIfTable2.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+iphlpapi.GetIfTable2.restype = wintypes.ULONG
+iphlpapi.FreeMibTable.argtypes = [ctypes.c_void_p]
+iphlpapi.FreeMibTable.restype = None
+
+
+def get_hardware_net_bytes():
+    """Devuelve (out_bytes, in_bytes) exactos de 64 bits de los adaptadores físicos activos (Ethernet/Wi-Fi) vía GetIfTable2."""
+    ptr = ctypes.c_void_p()
+    if iphlpapi.GetIfTable2(ctypes.byref(ptr)) != 0 or not ptr.value:
+        return 0, 0
+    out_b, in_b = 0, 0
+    try:
+        num = ctypes.c_ulong.from_address(ptr.value).value
+        base = ptr.value + 8  # ULONG NumEntries + 4 bytes padding en x64
+        rsz = ctypes.sizeof(_MibIfRow2)
+        for i in range(num):
+            row = _MibIfRow2.from_address(base + i * rsz)
+            flags = int(row.InterfaceAndOperStatusFlags)
+            # Solo adaptadores físicos activos (HardwareInterface=0x01, sin FilterInterface=0x02)
+            if row.OperStatus == 1 and row.Type in (6, 71) and (flags & 0x01) and not (flags & 0x02):
+                out_b += int(row.OutOctets)
+                in_b += int(row.InOctets)
+    finally:
+        iphlpapi.FreeMibTable(ptr)
+    return out_b, in_b
+
+
+def format_speed_bps(bytes_per_sec):
+    """Formatea velocidad de red en bps/Kbps/Mbps/Gbps (igual que Speedtest y el Administrador de tareas)."""
+    bits = max(0.0, float(bytes_per_sec) * 8.0)
+    if bits >= 1_000_000_000:
+        return f"{bits / 1_000_000_000:.2f} Gbps"
+    if bits >= 1_000_000:
+        return f"{bits / 1_000_000:.1f} Mbps"
+    if bits >= 1_000:
+        return f"{bits / 1_000:.0f} Kbps"
+    return f"{bits:.0f} bps"
+
+
 def get_tcp_connections_by_pid():
     """Devuelve {pid: (remote_endpoint, state)} leyendo GetExtendedTcpTable (IPv4 + IPv6) nativo."""
     tcp_by_pid = {}
