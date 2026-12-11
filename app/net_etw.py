@@ -1,7 +1,10 @@
 import ctypes
+import json
+import os
 import socket
 import struct
 import threading
+import time
 from ctypes import wintypes
 
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -354,3 +357,82 @@ class EtwNetworkMonitor:
                 ctypes.byref(_make_props()), EVENT_TRACE_CONTROL_STOP,
             )
             self._session_handle = ctypes.c_ulonglong(0)
+
+
+class NetUsageStore:
+    """Persiste el consumo total de red (Hoy y Mes) por proceso en JSON atómico con reinicio automático diario/mensual."""
+
+    def __init__(self, base_dir):
+        self._path = os.path.join(base_dir, "nesasio_net_history.json")
+        self._lock = threading.Lock()
+        self._dirty = False
+        self._last_flush = time.monotonic()
+        self._day = time.strftime("%Y-%m-%d")
+        self._month = time.strftime("%Y-%m")
+        self._daily = {}    # proc_lower -> bytes
+        self._monthly = {}  # proc_lower -> bytes
+        self._load()
+
+    def _rollover_if_needed(self):
+        cur_day = time.strftime("%Y-%m-%d")
+        cur_mon = time.strftime("%Y-%m")
+        if cur_day != self._day:
+            self._day = cur_day
+            self._daily = {}
+            self._dirty = True
+        if cur_mon != self._month:
+            self._month = cur_mon
+            self._monthly = {}
+            self._dirty = True
+
+    def _load(self):
+        try:
+            if not os.path.exists(self._path):
+                return
+            with open(self._path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            if not isinstance(data, dict):
+                return
+            if data.get("day") == self._day and isinstance(data.get("daily"), dict):
+                self._daily = {str(k).lower(): int(v) for k, v in data["daily"].items() if isinstance(v, (int, float)) and v > 0}
+            if data.get("month") == self._month and isinstance(data.get("monthly"), dict):
+                self._monthly = {str(k).lower(): int(v) for k, v in data["monthly"].items() if isinstance(v, (int, float)) and v > 0}
+        except (OSError, ValueError):
+            pass
+
+    def add_bytes(self, proc_name, delta_bytes):
+        if delta_bytes <= 0 or not proc_name:
+            return
+        key = proc_name.lower()
+        with self._lock:
+            self._rollover_if_needed()
+            self._daily[key] = self._daily.get(key, 0) + int(delta_bytes)
+            self._monthly[key] = self._monthly.get(key, 0) + int(delta_bytes)
+            self._dirty = True
+
+    def get_totals(self, proc_name):
+        key = proc_name.lower()
+        with self._lock:
+            self._rollover_if_needed()
+            return self._daily.get(key, 0), self._monthly.get(key, 0)
+
+    def flush(self, force=False):
+        now = time.monotonic()
+        with self._lock:
+            if not self._dirty or (not force and (now - self._last_flush) < 10.0):
+                return
+            payload = {
+                "day": self._day,
+                "month": self._month,
+                "daily": dict(self._daily),
+                "monthly": dict(self._monthly),
+            }
+            self._dirty = False
+            self._last_flush = now
+        tmp = self._path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False)
+            os.replace(tmp, self._path)
+        except OSError:
+            pass

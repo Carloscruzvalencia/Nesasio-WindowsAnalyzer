@@ -132,6 +132,19 @@ class TestNesasioMetricsLive(unittest.TestCase):
         self.assertIsNone(net_etw.parse_kernel_net_event(99, p_tcp4_send))
         print("[OK] Parser ETW verificado para TCPv4, UDPv4/QUIC y UDPv6/QUIC con aislamiento estricto por PID")
 
+    def test_04b_net_usage_store_persistence(self):
+        with tempfile.TemporaryDirectory(prefix="nesasio_hist_") as td:
+            s1 = net_etw.NetUsageStore(td)
+            s1.add_bytes("opera", 1024 * 1024)
+            s1.add_bytes("opera", 512 * 1024)
+            s1.flush(force=True)
+            # Simular cierre y reapertura de la app
+            s2 = net_etw.NetUsageStore(td)
+            day_b, mon_b = s2.get_totals("opera")
+            self.assertEqual(day_b, 1536 * 1024)
+            self.assertEqual(mon_b, 1536 * 1024)
+            print(f"[OK] Persistencia Red Hoy/Mes verificada tras reinicio: {day_b} B / {mon_b} B")
+
     def test_05_live_etw_capture_if_admin(self):
         if not win_api.is_admin():
             print("[INFO] Test ETW en vivo omitido (esta terminal no es Admin; Nesasio.bat se ejecuta elevado)")

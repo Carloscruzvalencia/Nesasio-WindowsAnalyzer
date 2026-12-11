@@ -292,6 +292,16 @@ class AuditorApp:
         self.pill_starts = self._make_pill(right_h, "0 inicios", MUTED)
         self.pill_pending = tk.Label(right_h, text="", bg="#292111", fg=WARN, font=("Consolas", 9), padx=8, pady=3)
         self.pill_timer = self._make_pill(right_h, "00:00:00", TEXT)
+        self.autostart_on = self._check_autostart()
+        self.btn_autostart = _btn(
+            right_h,
+            "Inicio Windows: ON" if self.autostart_on else "Inicio Windows: OFF",
+            self._toggle_autostart, "neutral", 9, 3, 9,
+            tip="Inicia Nesasio automáticamente con permisos de Administrador al encender Windows (sin aviso UAC) para mantener los contadores activos.",
+        )
+        if self.autostart_on:
+            self.btn_autostart.config(bg="#132620", fg=OK)
+        self.btn_autostart.pack(side="left", padx=(4, 0))
         _btn(right_h, "Guía rápida", self._open_help, "neutral", 10, 3, 9, tip="Explica cómo usar la app y qué significa cada color.").pack(side="left", padx=(4, 0))
 
         # 2. Navegación superior plana con underline de 2px (#2563EB)
@@ -1210,6 +1220,35 @@ class AuditorApp:
             self.pill_pending.pack_forget()
         self.pill_timer.config(text=elapsed)
         self.root.after(1000, self._ui_refresh_loop)
+
+    def _check_autostart(self):
+        return run_cmd_silent(["schtasks.exe", "/Query", "/TN", "NesasioAutoStart"], timeout=4)
+
+    def _toggle_autostart(self):
+        if self.autostart_on:
+            ok = run_cmd_silent(["schtasks.exe", "/Delete", "/TN", "NesasioAutoStart", "/F"], timeout=6)
+            if ok:
+                self.autostart_on = False
+                self.btn_autostart.config(text="Inicio Windows: OFF", bg=ELEVATED, fg=TEXT)
+                self._append_log("Inicio Windows", "Tarea NesasioAutoStart eliminada.")
+            else:
+                messagebox.showwarning("Inicio Windows", "No se pudo desactivar el inicio automático (requiere Administrador).")
+        else:
+            pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+            if not os.path.exists(pyw):
+                pyw = sys.executable
+            script = os.path.abspath(__file__)
+            tr = f'"{pyw}" -B "{script}"'
+            ok = run_cmd_silent(
+                ["schtasks.exe", "/Create", "/TN", "NesasioAutoStart", "/SC", "ONLOGON", "/RL", "HIGHEST", "/F", "/TR", tr],
+                timeout=8,
+            )
+            if ok:
+                self.autostart_on = True
+                self.btn_autostart.config(text="Inicio Windows: ON", bg="#132620", fg=OK)
+                self._append_log("Inicio Windows", f"Tarea NesasioAutoStart creada ({tr}).")
+            else:
+                messagebox.showwarning("Inicio Windows", "No se pudo crear la tarea de inicio automático (ejecuta Nesasio como Administrador).")
 
     def _on_close(self):
         self.is_closing = True

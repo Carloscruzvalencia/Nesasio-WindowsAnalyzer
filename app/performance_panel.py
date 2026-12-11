@@ -4,7 +4,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from net_etw import EtwNetworkMonitor
+from net_etw import EtwNetworkMonitor, NetUsageStore
 from panels import (
     ACCENT,
     BG,
@@ -56,11 +56,13 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
     my_pid = os.getpid()
     etw_mon = EtwNetworkMonitor()
     etw_ok = etw_mon.start()
+    net_store = NetUsageStore(base_dir)
 
     state = {
         "closing": False,
         "paused": False,
         "prev_cpu": {},       # pid -> (cpu_sec, mono_sec)
+        "prev_pid_net": {},   # pid -> total_bytes_seen (tx+rx) para acumular en net_store
         "exe_cache": {},      # pid -> path
         "gpu_by_pid": {},     # pid -> gpu_pct
         "tcp_by_pid": {},     # pid -> (remote, state)
@@ -90,23 +92,25 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
     # --- Tabla unificada (ocupa todo el resto de la ventana) ---
     wrap = tk.Frame(parent, bg=BG, highlightbackground=BORDER, highlightthickness=1)
     wrap.pack(fill="both", expand=True, padx=12, pady=(0, 10))
-    cols = ("proc", "tx", "rx", "disk", "cnt", "pid", "handles", "cpu", "gpu", "ram", "remote", "state", "exe")
+    cols = ("proc", "tx", "rx", "net_day", "net_mon", "disk", "cnt", "pid", "handles", "cpu", "gpu", "ram", "remote", "state", "exe")
     tv = ttk.Treeview(wrap, columns=cols, show="headings", style="Dark.Treeview")
 
     col_defs = [
-        ("proc", "Nombre", 145, "w", True),
-        ("tx", "Red Env.", 82, "e", False),
-        ("rx", "Red Rec.", 82, "e", False),
-        ("disk", "Disco E/S", 84, "e", False),
-        ("cnt", "Inst.", 46, "center", False),
-        ("pid", "PID", 62, "center", False),
-        ("handles", "Handles", 70, "center", False),
-        ("cpu", "CPU %", 58, "center", False),
-        ("gpu", "GPU %", 58, "center", False),
-        ("ram", "RAM MB", 70, "center", False),
-        ("remote", "Destino remoto", 150, "w", True),
-        ("state", "Estado", 105, "center", False),
-        ("exe", "Ruta ejecutable", 260, "w", True),
+        ("proc", "Nombre", 140, "w", True),
+        ("tx", "Red Env.", 76, "e", False),
+        ("rx", "Red Rec.", 76, "e", False),
+        ("net_day", "Red Hoy", 78, "e", False),
+        ("net_mon", "Red Mes", 80, "e", False),
+        ("disk", "Disco E/S", 80, "e", False),
+        ("cnt", "Inst.", 44, "center", False),
+        ("pid", "PID", 58, "center", False),
+        ("handles", "Handles", 66, "center", False),
+        ("cpu", "CPU %", 54, "center", False),
+        ("gpu", "GPU %", 54, "center", False),
+        ("ram", "RAM MB", 66, "center", False),
+        ("remote", "Destino remoto", 140, "w", True),
+        ("state", "Estado", 100, "center", False),
+        ("exe", "Ruta ejecutable", 220, "w", True),
     ]
 
     def update_headings():
@@ -157,7 +161,8 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
 
     def _row_vals(r):
         return (
-            r["proc"], format_bytes(r["tx"]), format_bytes(r["rx"]), format_bytes(r["disk"]),
+            r["proc"], format_bytes(r["tx"]), format_bytes(r["rx"]),
+            format_bytes(r["net_day"]), format_bytes(r["net_mon"]), format_bytes(r["disk"]),
             r["cnt"], r["pid"], f"{r['handles']:,}",
             f"{r['cpu']:.1f}%", f"{r['gpu']:.1f}%", f"{r['ram']:.1f}",
             r["remote"], r["state"], r["exe"],
@@ -186,6 +191,8 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
                 "proc": lambda r: r["proc"],
                 "tx": lambda r: r["tx"],
                 "rx": lambda r: r["rx"],
+                "net_day": lambda r: r["net_day"],
+                "net_mon": lambda r: r["net_mon"],
                 "disk": lambda r: r["disk"],
                 "cnt": lambda r: r["cnt"],
                 "pid": lambda r: r["pid"],
@@ -454,6 +461,11 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
                         if net_b:
                             tx_sum += net_b[0]
                             rx_sum += net_b[1]
+                            cur_tot = net_b[0] + net_b[1]
+                            prev_tot = state["prev_pid_net"].get(pid, 0)
+                            if cur_tot > prev_tot:
+                                net_store.add_bytes(pname, cur_tot - prev_tot)
+                                state["prev_pid_net"][pid] = cur_tot
                         st_info = pid_stats.get(pid)
                         if st_info is not None:
                             h_c, ram_c, ct, io_c = st_info
@@ -474,9 +486,11 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
                     new_disk[pname] = max(0, io_sum - (tx_sum + rx_sum))
 
                 etw_mon.prune_dead_pids(alive_pids)
+                net_store.flush()
                 for dead in list(state["prev_cpu"]):
                     if dead not in alive_pids:
                         state["prev_cpu"].pop(dead, None)
+                        state["prev_pid_net"].pop(dead, None)
                         state["exe_cache"].pop(dead, None)
 
                 # 3. Combinar datos para la tabla cuando está visible y sin pausa
@@ -530,10 +544,13 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
                         else:
                             st_show = get_process_priority(main_pid) if main_pid else "-"
 
+                        d_day, d_mon = net_store.get_totals(pname)
                         built.append({
                             "proc": pname,
                             "tx": new_tx.get(pname, 0),
                             "rx": new_rx.get(pname, 0),
+                            "net_day": d_day,
+                            "net_mon": d_mon,
                             "disk": new_disk.get(pname, 0),
                             "cnt": cnt,
                             "pid": main_pid,
@@ -560,6 +577,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
 
     def shutdown():
         state["closing"] = True
+        net_store.flush(force=True)
         etw_mon.stop()
 
     threading.Thread(target=engine_loop, daemon=True).start()
