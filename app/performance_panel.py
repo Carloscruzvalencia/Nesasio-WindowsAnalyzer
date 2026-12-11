@@ -59,8 +59,9 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
         "gpu_by_pid": {},     # pid -> gpu_pct
         "tcp_by_pid": {},     # pid -> (remote, state)
         "pb_restrained": {},  # pid -> proc_name
-        "sort_col": "cpu",
-        "sort_desc": True,
+        "sort_col": "proc",
+        "sort_desc": False,
+        "initialized": False,
         "last_rows": [],
         "row_map": {},
     }
@@ -118,15 +119,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
     cols = ("proc", "tx", "rx", "cnt", "pid", "handles", "cpu", "gpu", "ram", "remote", "state", "exe")
     tv = ttk.Treeview(wrap, columns=cols, show="headings", style="Dark.Treeview")
 
-    def sort_by(col):
-        if state["sort_col"] == col:
-            state["sort_desc"] = not state["sort_desc"]
-        else:
-            state["sort_col"] = col
-            state["sort_desc"] = col not in ("proc", "remote", "state", "exe")
-        render_rows(state["last_rows"])
-
-    for cid, h, w, anc, st in [
+    col_defs = [
         ("proc", "Nombre", 150, "w", True),
         ("tx", "Enviado", 90, "e", False),
         ("rx", "Recibido", 90, "e", False),
@@ -139,9 +132,26 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
         ("remote", "Destino remoto", 160, "w", True),
         ("state", "Estado", 105, "center", False),
         ("exe", "Ruta ejecutable", 300, "w", True),
-    ]:
+    ]
+
+    def update_headings():
+        for cid, h, *_ in col_defs:
+            mark = (" ▼" if state["sort_desc"] else " ▲") if state["sort_col"] == cid else ""
+            tv.heading(cid, text=h + mark)
+
+    def sort_by(col):
+        if state["sort_col"] == col:
+            state["sort_desc"] = not state["sort_desc"]
+        else:
+            state["sort_col"] = col
+            state["sort_desc"] = col not in ("proc", "remote", "state", "exe")
+        update_headings()
+        render_rows(state["last_rows"], resort=True)
+
+    for cid, h, w, anc, st in col_defs:
         tv.heading(cid, text=h, command=lambda c=cid: sort_by(c))
         tv.column(cid, width=w, anchor=anc, minwidth=48, stretch=st)
+    update_headings()
 
     vsb = ttk.Scrollbar(wrap, orient="vertical", command=tv.yview, style="Dark.Vertical.TScrollbar")
     tv.configure(yscrollcommand=vsb.set)
@@ -157,57 +167,78 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
     tv.tag_configure("net", background=BG, foreground=TEXT)
     tv.tag_configure("rule", background="#142033", foreground=TEXT)
 
-    def render_rows(rows):
+    def _row_tag(r, idx):
+        if r["high_load"]:
+            return "high"
+        if r["pb"] or r["handles"] >= 1500:
+            return "med"
+        if r["has_rule"]:
+            return "rule"
+        if r["is_prot"]:
+            return "crit_e" if idx % 2 == 0 else "crit_o"
+        if r["state"] == "ESTABLISHED":
+            return "net"
+        return "e" if idx % 2 == 0 else "o"
+
+    def _row_vals(r):
+        return (
+            r["proc"], format_bytes(r["tx"]), format_bytes(r["rx"]),
+            r["cnt"], r["pid"], f"{r['handles']:,}",
+            f"{r['cpu']:.1f}%", f"{r['gpu']:.1f}%", f"{r['ram']:.1f}",
+            r["remote"], r["state"], r["exe"],
+        )
+
+    def render_rows(rows, resort=False):
         if state["closing"] or not parent.winfo_exists():
             return
         q = search_var.get().strip().lower()
         filtered = [r for r in rows if not q or q in f"{r['proc']} {r['pid']} {r['remote']} {r['state']} {r['exe']}".lower()]
-        key_fn = {
-            "proc": lambda r: r["proc"],
-            "tx": lambda r: r["tx"],
-            "rx": lambda r: r["rx"],
-            "cnt": lambda r: r["cnt"],
-            "pid": lambda r: r["pid"],
-            "handles": lambda r: r["handles"],
-            "cpu": lambda r: r["cpu"],
-            "gpu": lambda r: r["gpu"],
-            "ram": lambda r: r["ram"],
-            "remote": lambda r: r["remote"],
-            "state": lambda r: r["state"],
-            "exe": lambda r: r["exe"],
-        }.get(state["sort_col"], lambda r: r["cpu"])
-        filtered.sort(key=key_fn, reverse=state["sort_desc"])
+        by_name = {r["proc"]: r for r in filtered}
+        state["row_map"] = by_name
 
-        sel = tv.selection()
-        tv.delete(*tv.get_children())
-        state["row_map"] = {r["proc"]: r for r in filtered}
-        for idx, r in enumerate(filtered[:75]):
-            if r["high_load"]:
-                tag = "high"
-            elif r["pb"] or r["handles"] >= 1500:
-                tag = "med"
-            elif r["has_rule"]:
-                tag = "rule"
-            elif r["is_prot"]:
-                tag = "crit_e" if idx % 2 == 0 else "crit_o"
-            elif r["state"] == "ESTABLISHED":
-                tag = "net"
-            else:
-                tag = "e" if idx % 2 == 0 else "o"
-            tv.insert(
-                "", "end", iid=r["proc"],
-                values=(
-                    r["proc"], format_bytes(r["tx"]), format_bytes(r["rx"]),
-                    r["cnt"], r["pid"], f"{r['handles']:,}",
-                    f"{r['cpu']:.1f}%", f"{r['gpu']:.1f}%", f"{r['ram']:.1f}",
-                    r["remote"], r["state"], r["exe"],
-                ),
-                tags=(tag,),
-            )
-        if sel and tv.exists(sel[0]):
-            tv.selection_set(sel[0])
+        # Reordenar SOLO la primera vez o cuando el usuario pulsa una cabecera / cambia búsqueda
+        if resort or not state["initialized"]:
+            state["initialized"] = bool(filtered)
+            key_fn = {
+                "proc": lambda r: r["proc"],
+                "tx": lambda r: r["tx"],
+                "rx": lambda r: r["rx"],
+                "cnt": lambda r: r["cnt"],
+                "pid": lambda r: r["pid"],
+                "handles": lambda r: r["handles"],
+                "cpu": lambda r: r["cpu"],
+                "gpu": lambda r: r["gpu"],
+                "ram": lambda r: r["ram"],
+                "remote": lambda r: r["remote"],
+                "state": lambda r: r["state"],
+                "exe": lambda r: r["exe"],
+            }.get(state["sort_col"], lambda r: r["proc"])
+            filtered.sort(key=key_fn, reverse=state["sort_desc"])
+            sel = tv.selection()
+            tv.delete(*tv.get_children())
+            for idx, r in enumerate(filtered):
+                tv.insert("", "end", iid=r["proc"], values=_row_vals(r), tags=(_row_tag(r, idx),))
+            if sel and tv.exists(sel[0]):
+                tv.selection_set(sel[0])
+            return
 
-    search_var.trace_add("write", lambda *_: render_rows(state["last_rows"]))
+        # Actualización estable in-place: NO mueve ninguna fila, solo refresca datos
+        existing = list(tv.get_children())
+        existing_set = set(existing)
+        for iid in existing:
+            if iid not in by_name:
+                tv.delete(iid)
+        cur_children = list(tv.get_children())
+        for idx, iid in enumerate(cur_children):
+            r = by_name[iid]
+            tv.item(iid, values=_row_vals(r), tags=(_row_tag(r, idx),))
+        next_idx = len(cur_children)
+        for r in filtered:
+            if r["proc"] not in existing_set:
+                tv.insert("", "end", iid=r["proc"], values=_row_vals(r), tags=(_row_tag(r, next_idx),))
+                next_idx += 1
+
+    search_var.trace_add("write", lambda *_: render_rows(state["last_rows"], resort=True))
 
     # --- Acciones de procesos y Firewall por clic derecho ---
     def toggle_pause():
