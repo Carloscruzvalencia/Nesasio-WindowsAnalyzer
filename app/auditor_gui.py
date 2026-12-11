@@ -356,7 +356,7 @@ class AuditorApp:
                 self._tab_lines[k].config(bg=SURFACE)
         idle_msgs = {
             "audit": "Auditando servicios cada 1s",
-            "perf": "Rendimiento en vivo (Envío · Recepción · Handles · CPU · GPU · RAM · TCP)",
+            "perf": "Rendimiento en vivo (Red TCP · Disco E/S · Handles · CPU · GPU · RAM)",
             "tweaks": "Tweaks de sistema listos",
             "apps": "Desinstalador de apps y actualizador listos",
         }

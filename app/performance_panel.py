@@ -20,6 +20,7 @@ from panels import (
 )
 from win_api import (
     PRIORITY_CLASSES,
+    TcpNetworkTracker,
     format_bytes,
     get_all_processes,
     get_foreground_pid,
@@ -29,7 +30,6 @@ from win_api import (
     get_process_handles_summary,
     get_process_io_bytes,
     get_process_priority,
-    get_tcp_connections_by_pid,
     load_deter_config,
     run_ps_capture,
     run_ps_elevated,
@@ -51,6 +51,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
     cfg = load_deter_config(base_dir)
     cpu_count = max(1, os.cpu_count() or 4)
     my_pid = os.getpid()
+    tcp_tracker = TcpNetworkTracker()
 
     state = {
         "closing": False,
@@ -119,22 +120,23 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
     # --- Tabla unificada (con scroll vertical y horizontal) ---
     wrap = tk.Frame(parent, bg=BG, highlightbackground=BORDER, highlightthickness=1)
     wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
-    cols = ("proc", "tx", "rx", "cnt", "pid", "handles", "cpu", "gpu", "ram", "remote", "state", "exe")
+    cols = ("proc", "tx", "rx", "disk", "cnt", "pid", "handles", "cpu", "gpu", "ram", "remote", "state", "exe")
     tv = ttk.Treeview(wrap, columns=cols, show="headings", style="Dark.Treeview")
 
     col_defs = [
-        ("proc", "Nombre", 150, "w", True),
-        ("tx", "Enviado", 90, "e", False),
-        ("rx", "Recibido", 90, "e", False),
-        ("cnt", "Inst.", 50, "center", False),
-        ("pid", "PID", 65, "center", False),
-        ("handles", "Handles", 76, "center", False),
-        ("cpu", "CPU %", 64, "center", False),
-        ("gpu", "GPU %", 64, "center", False),
-        ("ram", "RAM MB", 76, "center", False),
-        ("remote", "Destino remoto", 160, "w", True),
+        ("proc", "Nombre", 145, "w", True),
+        ("tx", "Red Env.", 82, "e", False),
+        ("rx", "Red Rec.", 82, "e", False),
+        ("disk", "Disco E/S", 84, "e", False),
+        ("cnt", "Inst.", 46, "center", False),
+        ("pid", "PID", 62, "center", False),
+        ("handles", "Handles", 70, "center", False),
+        ("cpu", "CPU %", 58, "center", False),
+        ("gpu", "GPU %", 58, "center", False),
+        ("ram", "RAM MB", 70, "center", False),
+        ("remote", "Destino remoto", 150, "w", True),
         ("state", "Estado", 105, "center", False),
-        ("exe", "Ruta ejecutable", 300, "w", True),
+        ("exe", "Ruta ejecutable", 260, "w", True),
     ]
 
     def update_headings():
@@ -185,7 +187,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
 
     def _row_vals(r):
         return (
-            r["proc"], format_bytes(r["tx"]), format_bytes(r["rx"]),
+            r["proc"], format_bytes(r["tx"]), format_bytes(r["rx"]), format_bytes(r["disk"]),
             r["cnt"], r["pid"], f"{r['handles']:,}",
             f"{r['cpu']:.1f}%", f"{r['gpu']:.1f}%", f"{r['ram']:.1f}",
             r["remote"], r["state"], r["exe"],
@@ -206,6 +208,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                 "proc": lambda r: r["proc"],
                 "tx": lambda r: r["tx"],
                 "rx": lambda r: r["rx"],
+                "disk": lambda r: r["disk"],
                 "cnt": lambda r: r["cnt"],
                 "pid": lambda r: r["pid"],
                 "handles": lambda r: r["handles"],
@@ -419,11 +422,10 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
     make_btn(bar, "Quitar regla", remove_cpu_rule, "neutral", 8, 4, 9).pack(side="left")
     make_btn(bar, "Cerrar proceso", kill_selected, "danger", 10, 4, 9).pack(side="right")
 
-    # --- Hilo secundario (3s): GPU %, reglas Firewall y conexiones TCP activas ---
+    # --- Hilo secundario (3s): GPU % y reglas Firewall ---
     def aux_loop():
         while not state["closing"]:
             if is_tab_active() and not state["paused"]:
-                state["tcp_by_pid"] = get_tcp_connections_by_pid()
                 refresh_fw_rules()
                 state["gpu_by_pid"] = get_process_gpu_usage()
             for _ in range(30):
@@ -431,7 +433,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                     break
                 time.sleep(0.1)
 
-    # --- Motor principal (2s): TX/RX, Handles, RAM, CPU %, ProBalance y reglas ---
+    # --- Motor principal (2s): Red TCP real, Disco E/S, Handles, RAM, CPU %, ProBalance y reglas ---
     def engine_loop():
         while not state["closing"]:
             try:
@@ -439,6 +441,8 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                 procs = get_all_processes()
                 fg_pid = get_foreground_pid()
                 thr = cfg.get("probalance_threshold", 65)
+                tcp_map, pid_net = tcp_tracker.poll()
+                state["tcp_by_pid"] = tcp_map
 
                 # 1. Reglas persistentes de prioridad/afinidad
                 for rname, rmeta in list(cfg.get("cpu_rules", {}).items()):
@@ -448,13 +452,17 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                         if rmeta.get("affinity"):
                             set_process_affinity(pid, rmeta["affinity"])
 
-                # 2. CPU %, TX/RX (GetProcessIoCounters) y ProBalance
-                new_pct, new_tx, new_rx = {}, {}, {}
+                # 2. CPU %, Red TCP pura (iphlpapi EStats), Disco E/S (sin red) y ProBalance
+                new_pct, new_tx, new_rx, new_disk = {}, {}, {}, {}
                 alive_pids = set()
                 for pname, pids in procs.items():
-                    p_sum, tx_sum, rx_sum = 0.0, 0.0, 0.0
+                    p_sum, tx_sum, rx_sum, io_sum = 0.0, 0, 0, 0
                     for pid in pids:
                         alive_pids.add(pid)
+                        net_b = pid_net.get(pid)
+                        if net_b:
+                            tx_sum += net_b[0]
+                            rx_sum += net_b[1]
                         if pid in (0, my_pid):
                             continue
                         ct = get_process_cpu_times(pid)
@@ -473,13 +481,13 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                                         state["pb_restrained"].pop(pid, None)
                         io_b = get_process_io_bytes(pid)
                         if io_b is not None:
-                            rb, wb = io_b
-                            rx_sum += rb
-                            tx_sum += wb
-                    new_pct[pname] = round(p_sum, 1)
+                            io_sum += io_b[0] + io_b[1]
+                    new_pct[pname] = round(min(100.0, p_sum), 1)
                     new_tx[pname] = tx_sum
                     new_rx[pname] = rx_sum
+                    new_disk[pname] = max(0, io_sum - (tx_sum + rx_sum))
 
+                tcp_tracker.prune_dead_pids(alive_pids)
                 for dead in list(state["prev_cpu"]):
                     if dead not in alive_pids:
                         state["prev_cpu"].pop(dead, None)
@@ -488,9 +496,8 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
 
                 # 3. Combinar datos para la tabla cuando está visible y sin pausa
                 if is_tab_active() and not state["paused"] and not state["closing"]:
-                    tot_p, tot_h, tot_r, h_rows = get_process_handles_summary()
+                    tot_p, tot_h, tot_r, h_rows = get_process_handles_summary(procs=procs)
                     gpu_map = state["gpu_by_pid"]
-                    tcp_map = state["tcp_by_pid"]
                     built = []
                     for pname, cnt, h_cnt, ram_mb in h_rows:
                         pids = procs.get(pname, [])
@@ -532,8 +539,9 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
 
                         built.append({
                             "proc": pname,
-                            "tx": new_tx.get(pname, 0.0),
-                            "rx": new_rx.get(pname, 0.0),
+                            "tx": new_tx.get(pname, 0),
+                            "rx": new_rx.get(pname, 0),
+                            "disk": new_disk.get(pname, 0),
                             "cnt": cnt,
                             "pid": main_pid,
                             "handles": h_cnt,
