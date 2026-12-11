@@ -4,6 +4,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from net_etw import EtwNetworkMonitor
 from panels import (
     ACCENT,
     BG,
@@ -20,7 +21,6 @@ from panels import (
 )
 from win_api import (
     PRIORITY_CLASSES,
-    TcpNetworkTracker,
     format_bytes,
     get_all_processes,
     get_foreground_pid,
@@ -30,6 +30,7 @@ from win_api import (
     get_process_handles_summary,
     get_process_io_bytes,
     get_process_priority,
+    get_tcp_connections_by_pid,
     load_deter_config,
     run_ps_capture,
     run_ps_elevated,
@@ -51,7 +52,8 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
     cfg = load_deter_config(base_dir)
     cpu_count = max(1, os.cpu_count() or 4)
     my_pid = os.getpid()
-    tcp_tracker = TcpNetworkTracker()
+    etw_mon = EtwNetworkMonitor()
+    etw_ok = etw_mon.start()
 
     state = {
         "closing": False,
@@ -116,6 +118,11 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
 
     lbl_tot = tk.Label(top, text=f"Midiendo... · {cpu_count} hilos", bg=ELEVATED, fg=TEXT, font=("Consolas", 9), padx=10, pady=3)
     lbl_tot.pack(side="right")
+    if not etw_ok:
+        tk.Label(
+            top, text="Red TCP/UDP: requiere Administrador", bg="#241D12", fg=WARN,
+            font=("Segoe UI", 8, "bold"), padx=8, pady=3,
+        ).pack(side="right", padx=(0, 8))
 
     # --- Tabla unificada (con scroll vertical y horizontal) ---
     wrap = tk.Frame(parent, bg=BG, highlightbackground=BORDER, highlightthickness=1)
@@ -181,7 +188,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
             return "rule"
         if r["is_prot"]:
             return "crit_e" if idx % 2 == 0 else "crit_o"
-        if r["state"] == "ESTABLISHED":
+        if r["state"] in ("ESTABLISHED", "UDP/QUIC"):
             return "net"
         return "e" if idx % 2 == 0 else "o"
 
@@ -441,7 +448,11 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                 procs = get_all_processes()
                 fg_pid = get_foreground_pid()
                 thr = cfg.get("probalance_threshold", 65)
-                tcp_map, pid_net = tcp_tracker.poll()
+                tcp_map = get_tcp_connections_by_pid()
+                pid_net, etw_remotes = etw_mon.snapshot()
+                for ep_pid, ep_val in etw_remotes.items():
+                    if ep_pid not in tcp_map or tcp_map[ep_pid][1] != "ESTABLISHED":
+                        tcp_map[ep_pid] = ep_val
                 state["tcp_by_pid"] = tcp_map
 
                 # 1. Reglas persistentes de prioridad/afinidad
@@ -487,7 +498,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                     new_rx[pname] = rx_sum
                     new_disk[pname] = max(0, io_sum - (tx_sum + rx_sum))
 
-                tcp_tracker.prune_dead_pids(alive_pids)
+                etw_mon.prune_dead_pids(alive_pids)
                 for dead in list(state["prev_cpu"]):
                     if dead not in alive_pids:
                         state["prev_cpu"].pop(dead, None)
@@ -569,6 +580,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
 
     def shutdown():
         state["closing"] = True
+        etw_mon.stop()
 
     threading.Thread(target=engine_loop, daemon=True).start()
     threading.Thread(target=aux_loop, daemon=True).start()

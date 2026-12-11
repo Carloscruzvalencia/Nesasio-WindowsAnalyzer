@@ -91,6 +91,7 @@ class _ProcessMemoryCounters(ctypes.Structure):
         ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
         ("PagefileUsage", ctypes.c_size_t),
         ("PeakPagefileUsage", ctypes.c_size_t),
+        ("PrivateUsage", ctypes.c_size_t),
     ]
 
 
@@ -132,7 +133,7 @@ def get_process_handles_summary(procs=None):
                 if kernel32.GetProcessHandleCount(hp, ctypes.byref(hcount)):
                     h_sum += hcount.value
                 if psapi.GetProcessMemoryInfo(hp, ctypes.byref(pmc), pmc.cb):
-                    ram_sum += pmc.WorkingSetSize / (1024.0 * 1024.0)
+                    ram_sum += (pmc.PrivateUsage or pmc.WorkingSetSize) / (1024.0 * 1024.0)
             finally:
                 kernel32.CloseHandle(hp)
         total_handles += h_sum
@@ -637,16 +638,6 @@ class _MibTcpRowOwnerPid(ctypes.Structure):
     ]
 
 
-class _MibTcpRow(ctypes.Structure):
-    _fields_ = [
-        ("dwState", wintypes.DWORD),
-        ("dwLocalAddr", wintypes.DWORD),
-        ("dwLocalPort", wintypes.DWORD),
-        ("dwRemoteAddr", wintypes.DWORD),
-        ("dwRemotePort", wintypes.DWORD),
-    ]
-
-
 class _MibTcp6RowOwnerPid(ctypes.Structure):
     _fields_ = [
         ("ucLocalAddr", ctypes.c_ubyte * 16),
@@ -660,137 +651,41 @@ class _MibTcp6RowOwnerPid(ctypes.Structure):
     ]
 
 
-class _MibTcp6Row(ctypes.Structure):
-    _fields_ = [
-        ("State", wintypes.DWORD),
-        ("LocalAddr", ctypes.c_ubyte * 16),
-        ("dwLocalScopeId", wintypes.DWORD),
-        ("dwLocalPort", wintypes.DWORD),
-        ("RemoteAddr", ctypes.c_ubyte * 16),
-        ("dwRemoteScopeId", wintypes.DWORD),
-        ("dwRemotePort", wintypes.DWORD),
-    ]
-
-
-class _TcpEstatsDataRwV0(ctypes.Structure):
-    _fields_ = [("EnableCollection", ctypes.c_ubyte)]
-
-
-class _TcpEstatsDataRodV0(ctypes.Structure):
-    _fields_ = [
-        ("DataBytesOut", ctypes.c_ulonglong),
-        ("DataSegsOut", ctypes.c_ulonglong),
-        ("DataBytesIn", ctypes.c_ulonglong),
-        ("DataSegsIn", ctypes.c_ulonglong),
-        ("SegsOut", ctypes.c_ulonglong),
-        ("SegsIn", ctypes.c_ulonglong),
-        ("SoftErrors", wintypes.ULONG),
-        ("SoftErrorReason", wintypes.ULONG),
-        ("SndUna", wintypes.ULONG),
-        ("SndNxt", wintypes.ULONG),
-        ("SndMax", wintypes.ULONG),
-        ("ThruBytesAcked", ctypes.c_ulonglong),
-        ("RcvNxt", wintypes.ULONG),
-        ("ThruBytesReceived", ctypes.c_ulonglong),
-    ]
-
-
-class TcpNetworkTracker:
-    """Mide SOLO tráfico de red TCP real (IPv4 + IPv6) por PID vía iphlpapi EStats, sin mezclar disco ni otros procesos."""
-
-    def __init__(self):
-        self._conn_last = {}   # conn_key -> (last_out, last_in)
-        self._enabled = set()  # conn_key ya activados con SetPerTcp*ConnectionEStats
-        self.pid_totals = {}   # pid -> [tx_bytes, rx_bytes] acumulados en la sesión
-
-    def _record_estats(self, key, pid, trow, is_v6):
-        rw = _TcpEstatsDataRwV0(1)
-        set_fn = iphlpapi.SetPerTcp6ConnectionEStats if is_v6 else iphlpapi.SetPerTcpConnectionEStats
-        get_fn = iphlpapi.GetPerTcp6ConnectionEStats if is_v6 else iphlpapi.GetPerTcpConnectionEStats
-        if key not in self._enabled and set_fn(ctypes.byref(trow), 1, ctypes.byref(rw), 0, ctypes.sizeof(rw), 0) == 0:
-            self._enabled.add(key)
-        rw_chk = _TcpEstatsDataRwV0(0)
-        rod = _TcpEstatsDataRodV0()
-        rc = get_fn(
-            ctypes.byref(trow), 1,
-            ctypes.byref(rw_chk), 0, ctypes.sizeof(rw_chk),
-            None, 0, 0,
-            ctypes.byref(rod), 0, ctypes.sizeof(rod),
-        )
-        if rc != 0 or rw_chk.EnableCollection != 1:
-            return
-        cur_out, cur_in = int(rod.DataBytesOut), int(rod.DataBytesIn)
-        prev_out, prev_in = self._conn_last.get(key, (0, 0))
-        d_out = cur_out - prev_out if cur_out >= prev_out else cur_out
-        d_in = cur_in - prev_in if cur_in >= prev_in else cur_in
-        self._conn_last[key] = (cur_out, cur_in)
-        tot = self.pid_totals.get(pid)
-        if tot is None:
-            self.pid_totals[pid] = [d_out, d_in]
-        else:
-            tot[0] += d_out
-            tot[1] += d_in
-
-    def poll(self):
-        """Devuelve (tcp_by_pid, pid_totals) donde tcp_by_pid={pid: (endpoint, state)} y pid_totals={pid: [tx, rx]}."""
-        tcp_by_pid = {}
-        active_keys = set()
-        for af, is_v6, row_cls in ((2, False, _MibTcpRowOwnerPid), (23, True, _MibTcp6RowOwnerPid)):
-            sz = wintypes.DWORD(0)
-            iphlpapi.GetExtendedTcpTable(None, ctypes.byref(sz), False, af, 5, 0)
-            if sz.value < 4:
+def get_tcp_connections_by_pid():
+    """Devuelve {pid: (remote_endpoint, state)} leyendo GetExtendedTcpTable (IPv4 + IPv6) nativo."""
+    tcp_by_pid = {}
+    for af, is_v6, row_cls in ((2, False, _MibTcpRowOwnerPid), (23, True, _MibTcp6RowOwnerPid)):
+        sz = wintypes.DWORD(0)
+        iphlpapi.GetExtendedTcpTable(None, ctypes.byref(sz), False, af, 5, 0)
+        if sz.value < 4:
+            continue
+        buf = ctypes.create_string_buffer(sz.value)
+        if iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(sz), False, af, 5, 0) != 0:
+            continue
+        cnt = struct.unpack_from("<I", buf, 0)[0]
+        rsz = ctypes.sizeof(row_cls)
+        for i in range(cnt):
+            if 4 + (i + 1) * rsz > sz.value:
+                break
+            row = row_cls.from_buffer(buf, 4 + i * rsz)
+            pid = int(row.dwOwningPid)
+            st = _TCP_STATES.get(int(row.dwState))
+            if pid == 0 or not st:
                 continue
-            buf = ctypes.create_string_buffer(sz.value)
-            if iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(sz), False, af, 5, 0) != 0:
-                continue
-            cnt = struct.unpack_from("<I", buf, 0)[0]
-            rsz = ctypes.sizeof(row_cls)
-            for i in range(cnt):
-                if 4 + (i + 1) * rsz > sz.value:
-                    break
-                row = row_cls.from_buffer(buf, 4 + i * rsz)
-                pid = int(row.dwOwningPid)
-                st = _TCP_STATES.get(int(row.dwState))
-                if pid == 0 or not st:
-                    continue
-                lport = socket.ntohs(row.dwLocalPort & 0xFFFF)
-                rport = socket.ntohs(row.dwRemotePort & 0xFFFF)
-                if is_v6:
-                    lip = socket.inet_ntop(socket.AF_INET6, bytes(row.ucLocalAddr))
-                    rip = socket.inet_ntop(socket.AF_INET6, bytes(row.ucRemoteAddr))
-                    ep = f"[{rip}]:{rport}" if st != "LISTENING" else f"(Escucha) [{lip}]:{lport}"
-                    key = (6, pid, lip, lport, rip, rport)
-                else:
-                    lip = socket.inet_ntoa(struct.pack("<I", row.dwLocalAddr))
-                    rip = socket.inet_ntoa(struct.pack("<I", row.dwRemoteAddr))
-                    ep = f"{rip}:{rport}" if st != "LISTENING" else f"(Escucha) {lip}:{lport}"
-                    key = (4, pid, row.dwLocalAddr, lport, row.dwRemoteAddr, rport)
-                prev = tcp_by_pid.get(pid)
-                if not prev or (prev[1] != "ESTABLISHED" and st == "ESTABLISHED"):
-                    tcp_by_pid[pid] = (ep, st)
-                if row.dwState == 5:  # ESTABLISHED -> medir bytes reales TCP
-                    active_keys.add(key)
-                    if is_v6:
-                        trow = _MibTcp6Row(
-                            row.dwState, row.ucLocalAddr, row.dwLocalScopeId, row.dwLocalPort,
-                            row.ucRemoteAddr, row.dwRemoteScopeId, row.dwRemotePort,
-                        )
-                    else:
-                        trow = _MibTcpRow(
-                            row.dwState, row.dwLocalAddr, row.dwLocalPort, row.dwRemoteAddr, row.dwRemotePort,
-                        )
-                    self._record_estats(key, pid, trow, is_v6)
-        # Limpiar conexiones ya cerradas (sus bytes quedan acumulados en self.pid_totals)
-        for stale in list(self._conn_last):
-            if stale not in active_keys:
-                self._conn_last.pop(stale, None)
-                self._enabled.discard(stale)
-        return tcp_by_pid, self.pid_totals
-
-    def prune_dead_pids(self, alive_pids):
-        for dead in list(self.pid_totals):
-            if dead not in alive_pids:
-                self.pid_totals.pop(dead, None)
+            lport = socket.ntohs(row.dwLocalPort & 0xFFFF)
+            rport = socket.ntohs(row.dwRemotePort & 0xFFFF)
+            if is_v6:
+                lip = socket.inet_ntop(socket.AF_INET6, bytes(row.ucLocalAddr))
+                rip = socket.inet_ntop(socket.AF_INET6, bytes(row.ucRemoteAddr))
+                ep = f"[{rip}]:{rport}" if st != "LISTENING" else f"(Escucha) [{lip}]:{lport}"
+            else:
+                lip = socket.inet_ntoa(struct.pack("<I", row.dwLocalAddr))
+                rip = socket.inet_ntoa(struct.pack("<I", row.dwRemoteAddr))
+                ep = f"{rip}:{rport}" if st != "LISTENING" else f"(Escucha) {lip}:{lport}"
+            prev = tcp_by_pid.get(pid)
+            if not prev or (prev[1] != "ESTABLISHED" and st == "ESTABLISHED"):
+                tcp_by_pid[pid] = (ep, st)
+    return tcp_by_pid
 
 
 def get_process_gpu_usage():
@@ -801,7 +696,7 @@ def get_process_gpu_usage():
         "$s = (Get-Counter '\\GPU Engine(pid_*)\\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples; "
         "if ($s) { $s | Where-Object { $_.CookedValue -gt 0.05 } | ForEach-Object { \"$($_.Path)|$([math]::Round($_.CookedValue,1))\" } }"
     )
-    out = run_ps_capture(ps, timeout=6)
+    out = run_ps_capture(ps, timeout=10)
     by_pid = {}
     for line in out.splitlines():
         if "|" not in line:
