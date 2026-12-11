@@ -33,7 +33,6 @@ from panels import (
     GlobalStatusBar,
     apply_window_icon,
     build_apps_tab,
-    build_handles_tab,
     build_tweaks_tab,
     show_terms_gate,
 )
@@ -303,7 +302,6 @@ class AuditorApp:
         self._tab_lines = {}
         for tid, title in [
             ("audit", "Auditoría"),
-            ("handles", "Identificadores"),
             ("perf", "Rendimiento"),
             ("nethw", "Red y Sistema"),
             ("tweaks", "Tweaks"),
@@ -334,7 +332,6 @@ class AuditorApp:
 
         self._tab_frames = {
             "audit": tk.Frame(body, bg=BG),
-            "handles": tk.Frame(body, bg=BG),
             "perf": tk.Frame(body, bg=BG),
             "nethw": tk.Frame(body, bg=BG),
             "tweaks": tk.Frame(body, bg=BG),
@@ -342,7 +339,6 @@ class AuditorApp:
         }
 
         self._build_audit_tab(self._tab_frames["audit"])
-        build_handles_tab(self._tab_frames["handles"], self.root, self.base_dir, self.status_bar, lambda: self._active_tab == "handles")
         self._perf_shutdown = build_performance_tab(self._tab_frames["perf"], self.root, self.base_dir, self.status_bar, self._append_log, lambda: self._active_tab == "perf")
         self._nethw_open = build_net_hw_tab(self._tab_frames["nethw"], self.root, self.base_dir, self.status_bar, on_health_change=self._update_health_hint)
         self._nethw_loaded = False
@@ -365,8 +361,7 @@ class AuditorApp:
                 self._tab_lines[k].config(bg=SURFACE)
         idle_msgs = {
             "audit": "Auditando servicios cada 1s",
-            "handles": "Procesos actualizados cada 2s",
-            "perf": "Motor de rendimiento activo (ProBalance · Game Boost · Sleep)",
+            "perf": "Rendimiento en vivo (Handles · CPU · GPU · RAM · ProBalance)",
             "nethw": "Monitor de Red, SMART y Drivers listo",
             "tweaks": "Tweaks de sistema listos",
             "apps": "Desinstalador de apps y actualizador listos",

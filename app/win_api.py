@@ -16,7 +16,6 @@ advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 psapi = ctypes.WinDLL("psapi", use_last_error=True)
-ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 
 advapi32.OpenSCManagerW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
@@ -533,10 +532,6 @@ kernel32.GetProcessTimes.argtypes = [
     ctypes.POINTER(wintypes.FILETIME),
 ]
 kernel32.GetProcessTimes.restype = wintypes.BOOL
-ntdll.NtSuspendProcess.argtypes = [wintypes.HANDLE]
-ntdll.NtSuspendProcess.restype = ctypes.c_long
-ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
-ntdll.NtResumeProcess.restype = ctypes.c_long
 user32.GetForegroundWindow.argtypes = []
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -588,24 +583,30 @@ def set_process_affinity(pid, mask):
         kernel32.CloseHandle(hp)
 
 
-def suspend_process(pid):
-    hp = kernel32.OpenProcess(0x0800, False, int(pid))  # PROCESS_SUSPEND_RESUME
-    if not hp:
-        return False
-    try:
-        return ntdll.NtSuspendProcess(hp) == 0
-    finally:
-        kernel32.CloseHandle(hp)
+def get_process_gpu_usage():
+    """Devuelve {pid: gpu_pct} leyendo los contadores nativos de GPU de Windows 10/11."""
+    import re
 
-
-def resume_process(pid):
-    hp = kernel32.OpenProcess(0x0800, False, int(pid))  # PROCESS_SUSPEND_RESUME
-    if not hp:
-        return False
-    try:
-        return ntdll.NtResumeProcess(hp) == 0
-    finally:
-        kernel32.CloseHandle(hp)
+    ps = (
+        "$s = (Get-Counter '\\GPU Engine(pid_*)\\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples; "
+        "if ($s) { $s | Where-Object { $_.CookedValue -gt 0.05 } | ForEach-Object { \"$($_.Path)|$([math]::Round($_.CookedValue,1))\" } }"
+    )
+    out = run_ps_capture(ps, timeout=6)
+    by_pid = {}
+    for line in out.splitlines():
+        if "|" not in line:
+            continue
+        path_part, val_part = line.rsplit("|", 1)
+        m = re.search(r"pid_(\d+)_", path_part, re.IGNORECASE)
+        if not m:
+            continue
+        try:
+            pid = int(m.group(1))
+            val = float(val_part.replace(",", "."))
+            by_pid[pid] = min(100.0, by_pid.get(pid, 0.0) + val)
+        except ValueError:
+            continue
+    return by_pid
 
 
 def get_process_cpu_times(pid):
@@ -750,11 +751,6 @@ def load_deter_config(base_dir):
         "probalance_on": False,
         "probalance_threshold": 65,
         "cpu_rules": {},
-        "game_boost_on": False,
-        "game_exes": ["cs2", "valorant-win64-shipping", "fortniteclient-win64-shipping", "gta5", "cyberpunk2077", "eldenring", "r5apex", "cod"],
-        "steam_extra_dirs": [],
-        "sleep_auto_on": False,
-        "sleep_apps": [],
     }
     try:
         if os.path.exists(path):
@@ -774,123 +770,3 @@ def save_deter_config(base_dir, cfg):
             json.dump(cfg, fh, indent=2, ensure_ascii=False)
     except OSError:
         pass
-
-
-_SKIP_EXE_TOKENS = (
-    "unins", "setup", "install", "redist", "vcredist", "dxsetup", "dotnet",
-    "crashhandler", "crashreport", "unitycrash", "bugsplat", "easyanticheat",
-    "battleye", "beclient", "beservice", "vc_redist", "physx", "launcher_helper",
-    "cefprocess", "webhelper", "updater", "patcher", "ueprereq",
-)
-_SKIP_DIR_TOKENS = {"_commonredist", "redist", "directx", "vcredist", "dotnet", "installers", "easyanticheat", "battleye"}
-
-
-def _pick_main_game_exe(game_dir):
-    """Elige el ejecutable principal (mayor .exe no auxiliar) dentro de la carpeta de un juego."""
-    best = (0, None)
-    base_depth = game_dir.rstrip("\\/").count(os.sep)
-    try:
-        for rdir, dirs, files in os.walk(game_dir):
-            depth = rdir.rstrip("\\/").count(os.sep) - base_depth
-            dirs[:] = [d for d in dirs if d.lower() not in _SKIP_DIR_TOKENS] if depth < 3 else []
-            for fn in files:
-                low = fn.lower()
-                if not low.endswith(".exe"):
-                    continue
-                if any(tok in low for tok in _SKIP_EXE_TOKENS):
-                    continue
-                fp = os.path.join(rdir, fn)
-                try:
-                    sz = os.path.getsize(fp)
-                except OSError:
-                    continue
-                if sz > best[0]:
-                    best = (sz, low[:-4])
-    except OSError:
-        return None
-    return best[1]
-
-
-def scan_steam_games(extra_dirs=None):
-    """Descubre librerías de Steam (libraryfolders.vdf) y extrae ejecutables de juegos instalados.
-    Devuelve (found_exes_list, libraries_found_list, error_msg_or_None).
-    """
-    import re
-
-    libraries = []
-    steam_candidates = []
-    sp = get_steam_path()
-    if sp:
-        steam_candidates.append(sp)
-    for fallback in (r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam"):
-        if fallback not in steam_candidates and os.path.isdir(fallback):
-            steam_candidates.append(fallback)
-
-    for root_steam in steam_candidates:
-        if os.path.isdir(os.path.join(root_steam, "steamapps")):
-            norm = os.path.normpath(root_steam)
-            if norm not in libraries:
-                libraries.append(norm)
-        vdf = os.path.join(root_steam, "steamapps", "libraryfolders.vdf")
-        if os.path.isfile(vdf):
-            try:
-                with open(vdf, encoding="utf-8", errors="ignore") as fh:
-                    txt = fh.read()
-                for m in re.finditer(r'"path"\s+"([^"]+)"', txt):
-                    lib = os.path.normpath(m.group(1).replace("\\\\", "\\"))
-                    if os.path.isdir(lib) and lib not in libraries:
-                        libraries.append(lib)
-            except OSError:
-                pass
-
-    for extra in (extra_dirs or []):
-        if extra and os.path.isdir(extra):
-            norm = os.path.normpath(extra)
-            if norm not in libraries:
-                libraries.append(norm)
-
-    if not libraries:
-        return [], [], "No se encontró ninguna carpeta de librería de Steam."
-
-    found_exes = []
-    seen = set()
-    for lib in libraries:
-        sa = os.path.join(lib, "steamapps")
-        common = os.path.join(sa, "common")
-        # 1. Leer manifiestos appmanifest_*.acf si existen
-        game_dirs = []
-        if os.path.isdir(sa):
-            try:
-                for fn in os.listdir(sa):
-                    if fn.lower().startswith("appmanifest_") and fn.lower().endswith(".acf"):
-                        try:
-                            with open(os.path.join(sa, fn), encoding="utf-8", errors="ignore") as fh:
-                                acf = fh.read()
-                            m_dir = re.search(r'"installdir"\s+"([^"]+)"', acf)
-                            if m_dir:
-                                gd = os.path.join(common, m_dir.group(1))
-                                if os.path.isdir(gd) and gd not in game_dirs:
-                                    game_dirs.append(gd)
-                        except OSError:
-                            pass
-            except OSError:
-                pass
-        # 2. Si es una carpeta añadida manualmente (o sin .acf), escanear subcarpetas directas
-        scan_root = common if os.path.isdir(common) else lib
-        if not game_dirs and os.path.isdir(scan_root):
-            try:
-                for entry in os.scandir(scan_root):
-                    if entry.is_dir() and entry.name.lower() not in _SKIP_DIR_TOKENS:
-                        game_dirs.append(entry.path)
-            except OSError:
-                pass
-
-        for gd in game_dirs:
-            exe = _pick_main_game_exe(gd)
-            if exe and exe not in seen:
-                seen.add(exe)
-                found_exes.append(exe)
-
-    if not found_exes:
-        return [], libraries, "Se encontraron carpetas pero ningún ejecutable de juego."
-    return sorted(found_exes), libraries, None

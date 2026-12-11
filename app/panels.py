@@ -19,7 +19,6 @@ from catalogs import (
 from win_api import (
     folder_size_bytes,
     format_bytes,
-    get_process_handles_summary,
     is_admin,
     query_ci_events,
     query_installed_appx,
@@ -936,112 +935,6 @@ def build_tweaks_tab(parent, root, base_dir, status_bar, append_log):
     refresh_all()
     query_post_update()
     parent.after(5000, guardian_tick)
-
-
-def build_handles_tab(parent, root, base_dir, status_bar, is_tab_active):
-    """Pestaña en vivo de Identificadores (Handles) y RAM usando la barra de estado global."""
-    top = tk.Frame(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
-    top.pack(fill="x", padx=12, pady=(8, 8))
-    tk.Label(top, text="Top procesos por Identificadores (Handles) y RAM", bg=SURFACE, fg=TEXT, font=("Segoe UI", 10, "bold")).pack(side="left")
-    lbl_tot = tk.Label(top, text="Midiendo...", bg=ELEVATED, fg=TEXT, font=("Consolas", 9), padx=10, pady=3)
-    lbl_tot.pack(side="right")
-
-    wrap = tk.Frame(parent, bg=BG, highlightbackground=BORDER, highlightthickness=1)
-    wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
-
-    tv = ttk.Treeview(wrap, columns=("proc", "cnt", "handles", "ram", "nota"), show="headings", style="Dark.Treeview")
-    for cid, h, w, anc in [
-        ("proc", "Proceso", 230, "w"),
-        ("cnt", "Instancias", 90, "center"),
-        ("handles", "Identificadores", 130, "center"),
-        ("ram", "RAM (MB)", 110, "center"),
-        ("nota", "Tipo", 280, "w"),
-    ]:
-        tv.heading(cid, text=h)
-        tv.column(cid, width=w, anchor=anc)
-    vsb = ttk.Scrollbar(wrap, orient="vertical", command=tv.yview, style="Dark.Vertical.TScrollbar")
-    tv.configure(yscrollcommand=vsb.set)
-    tv.pack(side="left", fill="both", expand=True)
-    vsb.pack(side="right", fill="y")
-
-    tv.tag_configure("crit_e", background=BG, foreground=DIM)
-    tv.tag_configure("crit_o", background=ZEBRA_ALT, foreground=DIM)
-    tv.tag_configure("high", background="#261316", foreground="#F87171")
-    tv.tag_configure("med", background="#241D12", foreground=WARN)
-    tv.tag_configure("ok_e", background=BG, foreground=MUTED)
-    tv.tag_configure("ok_o", background=ZEBRA_ALT, foreground=MUTED)
-
-    paused = [False]
-
-    def refresh():
-        if not parent.winfo_exists():
-            return
-        if not paused[0]:
-            def worker():
-                tot_p, tot_h, tot_r, rows = get_process_handles_summary()
-
-                def render():
-                    if not parent.winfo_exists():
-                        return
-                    sel = tv.selection()
-                    tv.delete(*tv.get_children())
-                    for idx, (name, cnt, h, ram) in enumerate(rows[:35]):
-                        is_prot = name in PROTECTED_PROCS
-                        nota = "Núcleo / Protegido" if is_prot else ("Alto consumo" if h >= 1500 else "Aplicación / Proceso")
-                        if is_prot:
-                            tag = "crit_e" if idx % 2 == 0 else "crit_o"
-                        elif h >= 2000:
-                            tag = "high"
-                        elif h >= 1000:
-                            tag = "med"
-                        else:
-                            tag = "ok_e" if idx % 2 == 0 else "ok_o"
-                        tv.insert("", "end", iid=name, values=(name, cnt, f"{h:,}", f"{ram:.1f}", nota), tags=(tag,))
-                    if sel and tv.exists(sel[0]):
-                        tv.selection_set(sel[0])
-                    lbl_tot.config(text=f"{tot_p} procesos · {tot_h:,} handles · {tot_r:.0f} MB")
-                    if is_tab_active():
-                        status_bar.set_idle("Procesos actualizados cada 2s")
-
-                root.after(0, render)
-
-            threading.Thread(target=worker, daemon=True).start()
-        parent.after(2000, refresh)
-
-    def kill_selected():
-        sel = tv.selection()
-        if not sel:
-            messagebox.showinfo("Sin selección", "Selecciona un proceso de la lista.")
-            return
-        name = sel[0]
-        if name in PROTECTED_PROCS:
-            messagebox.showwarning("Proceso protegido", f"'{name}' es crítico del sistema y no debe cerrarse.")
-            return
-        if not messagebox.askyesno("Cerrar proceso", f"¿Cerrar todas las instancias de '{name}.exe'?"):
-            return
-        status_bar.start(f"Cerrando {name}.exe")
-        run_ps_elevated(
-            f"taskkill.exe /F /IM '{name}.exe' /T 2>$null | Out-Null; Write-Output '[OK] Cerrado: {name}.exe'",
-            visible=False, cwd=base_dir,
-            on_done=lambda ok, _l: root.after(0, lambda: status_bar.finish(ok, f"{name}.exe cerrado" if ok else "No se pudo cerrar")),
-        )
-
-    def restart_explorer():
-        status_bar.start("Reiniciando explorer.exe")
-        ps = "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }; Write-Output '[OK] Explorer reiniciado'"
-        run_ps_elevated(ps, visible=False, cwd=base_dir, on_done=lambda ok, _l: root.after(0, lambda: status_bar.finish(ok, "Explorer reiniciado · Identificadores liberados")))
-
-    def toggle_pause():
-        paused[0] = not paused[0]
-        btn_p.config(text="Reanudar" if paused[0] else "Pausar")
-
-    bottom = tk.Frame(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
-    bottom.pack(fill="x", padx=12, pady=(0, 8))
-    btn_p = make_btn(bottom, "Pausar", toggle_pause, "neutral", 10, 5, 9)
-    btn_p.pack(side="left", padx=(0, 6))
-    make_btn(bottom, "Reiniciar Explorer", restart_explorer, "neutral", 12, 5, 9).pack(side="left")
-    make_btn(bottom, "Cerrar proceso seleccionado", kill_selected, "danger", 12, 5, 9).pack(side="right")
-    refresh()
 
 
 def build_apps_tab(parent, root, base_dir, status_bar):
