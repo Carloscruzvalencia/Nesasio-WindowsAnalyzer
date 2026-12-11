@@ -50,7 +50,7 @@ def _is_protected_name(name):
     return low in PROTECTED_PROCS or low.startswith("svchost [")
 
 
-def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
+def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active, on_exit=None):
     """Pestaña unificada Rendimiento: Red TCP/UDP, Disco E/S, Instancias, PID, Handles, CPU, GPU, RAM, Destino, Estado y Ruta."""
     cfg = load_deter_config(base_dir)
     cpu_count = max(1, os.cpu_count() or 4)
@@ -63,7 +63,15 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
         if not state["closing"] and root.winfo_exists():
             root.after(0, lambda: (root.deiconify(), root.lift(), root.focus_force()))
 
-    tray = TrayMonitorIcon(os.path.join(base_dir, "assets", "nesasio.ico"), on_activate=_restore_window)
+    def _request_exit():
+        if on_exit and root.winfo_exists():
+            root.after(0, on_exit)
+
+    tray = TrayMonitorIcon(
+        os.path.join(base_dir, "assets", "nesasio.ico"),
+        on_activate=_restore_window,
+        on_exit=_request_exit,
+    )
 
     state = {
         "closing": False,

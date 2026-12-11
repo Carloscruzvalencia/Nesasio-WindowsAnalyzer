@@ -20,6 +20,11 @@ WM_USER = 0x0400
 WM_TRAY = WM_USER + 20
 WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
+WM_RBUTTONUP = 0x0205
+
+MF_STRING = 0x0000
+TPM_RETURNCMD = 0x0100
+TPM_RIGHTBUTTON = 0x0002
 
 IMAGE_ICON = 1
 LR_LOADFROMFILE = 0x0010
@@ -96,6 +101,21 @@ user32.LoadImageW.restype = wintypes.HANDLE
 user32.LoadIconW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
 user32.LoadIconW.restype = wintypes.HICON
 user32.DestroyIcon.argtypes = [wintypes.HICON]
+user32.CreatePopupMenu.argtypes = []
+user32.CreatePopupMenu.restype = wintypes.HMENU
+user32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+user32.AppendMenuW.restype = wintypes.BOOL
+user32.TrackPopupMenu.argtypes = [
+    wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int,
+    ctypes.c_int, wintypes.HWND, ctypes.c_void_p,
+]
+user32.TrackPopupMenu.restype = wintypes.UINT
+user32.DestroyMenu.argtypes = [wintypes.HMENU]
+user32.DestroyMenu.restype = wintypes.BOOL
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+user32.GetCursorPos.restype = wintypes.BOOL
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.SetForegroundWindow.restype = wintypes.BOOL
 kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(_NotifyIconDataW)]
@@ -105,9 +125,10 @@ shell32.Shell_NotifyIconW.restype = wintypes.BOOL
 class TrayMonitorIcon:
     """Icono nativo en la bandeja del sistema (barra de tareas) con tooltip dinámico al pasar el ratón."""
 
-    def __init__(self, ico_path, on_activate=None):
+    def __init__(self, ico_path, on_activate=None, on_exit=None):
         self._ico_path = ico_path
         self._on_activate = on_activate
+        self._on_exit = on_exit
         self._hwnd = None
         self._hicon = None
         self._custom_icon = False
@@ -123,11 +144,33 @@ class TrayMonitorIcon:
         hinst = kernel32.GetModuleHandleW(None)
         cls_name = f"NesasioTray_{id(self)}"
 
-        def _proc(hwnd, msg, wp, lp):
-            if msg == WM_TRAY and lp in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
-                if self._on_activate:
+        def _show_menu(hwnd):
+            hmenu = user32.CreatePopupMenu()
+            if not hmenu:
+                return
+            try:
+                user32.AppendMenuW(hmenu, MF_STRING, 1001, "Abrir Nesasio")
+                user32.AppendMenuW(hmenu, MF_STRING, 1002, "Salir completamente")
+                pt = wintypes.POINT()
+                user32.GetCursorPos(ctypes.byref(pt))
+                user32.SetForegroundWindow(hwnd)
+                cmd = user32.TrackPopupMenu(hmenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None)
+                if cmd == 1001 and self._on_activate:
                     self._on_activate()
-                return 0
+                elif cmd == 1002 and self._on_exit:
+                    self._on_exit()
+            finally:
+                user32.DestroyMenu(hmenu)
+
+        def _proc(hwnd, msg, wp, lp):
+            if msg == WM_TRAY:
+                if lp in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
+                    if self._on_activate:
+                        self._on_activate()
+                    return 0
+                if lp == WM_RBUTTONUP:
+                    _show_menu(hwnd)
+                    return 0
             if msg == WM_DESTROY:
                 user32.PostQuitMessage(0)
                 return 0

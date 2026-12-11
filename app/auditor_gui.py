@@ -345,7 +345,11 @@ class AuditorApp:
         }
 
         self._build_audit_tab(self._tab_frames["audit"])
-        self._perf_shutdown = build_performance_tab(self._tab_frames["perf"], self.root, self.base_dir, self.status_bar, lambda: self._active_tab == "perf")
+        self._perf_shutdown = build_performance_tab(
+            self._tab_frames["perf"], self.root, self.base_dir, self.status_bar,
+            lambda: self._active_tab == "perf" and self.root.state() != "withdrawn",
+            on_exit=self._force_exit,
+        )
         build_tweaks_tab(self._tab_frames["tweaks"], self.root, self.base_dir, self.status_bar, self._append_log)
         self._apps_scan = build_apps_tab(self._tab_frames["apps"], self.root, self.base_dir, self.status_bar)
         self._apps_loaded = False
@@ -1251,6 +1255,10 @@ class AuditorApp:
                 messagebox.showwarning("Inicio Windows", "No se pudo crear la tarea de inicio automático (ejecuta Nesasio como Administrador).")
 
     def _on_close(self):
+        # Minimizar a la bandeja del sistema para mantener el icono y los contadores siempre activos
+        self.root.withdraw()
+
+    def _force_exit(self):
         self.is_closing = True
         if hasattr(self, "_perf_shutdown") and self._perf_shutdown:
             self._perf_shutdown()
