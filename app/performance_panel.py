@@ -357,17 +357,20 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
     tv.bind("<Button-3>", on_right_click)
 
     # --- Poblar la barra superior con los controles de proceso + búsqueda ---
-    def _close_hud():
+    def _close_hud(save_off=True):
         w = state.get("hud_win")
         state["hud_win"] = None
         state["hud_lbls"] = {}
         if w and w.winfo_exists():
             w.destroy()
-        btn_hud.config(text="Mini HUD", bg=ELEVATED, fg=TEXT)
+        btn_hud.config(text="Mini HUD: OFF", bg=ELEVATED, fg=TEXT)
+        if save_off:
+            cfg["mini_hud_on"] = False
+            save_deter_config(base_dir, cfg)
 
     def toggle_hud():
         if state["hud_win"] and state["hud_win"].winfo_exists():
-            _close_hud()
+            _close_hud(save_off=True)
             return
         w = tk.Toplevel(root)
         w.overrideredirect(True)
@@ -388,13 +391,17 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
         def _do_drag(ev):
             w.geometry(f"+{ev.x_root - drag['x']}+{ev.y_root - drag['y']}")
 
+        def _end_drag(_ev):
+            cfg["mini_hud_pos"] = [w.winfo_x(), w.winfo_y()]
+            save_deter_config(base_dir, cfg)
+
         hdr = tk.Frame(card, bg=SURFACE)
         hdr.pack(fill="x", pady=(0, 4))
         t_lbl = tk.Label(hdr, text="Nesasio · Monitor", bg=SURFACE, fg=MUTED, font=("Segoe UI", 8, "bold"))
         t_lbl.pack(side="left")
         x_btn = tk.Label(hdr, text="×", bg=SURFACE, fg=MUTED, font=("Segoe UI", 10, "bold"), cursor="hand2", padx=4)
         x_btn.pack(side="right")
-        x_btn.bind("<Button-1>", lambda _e: _close_hud())
+        x_btn.bind("<Button-1>", lambda _e: _close_hud(save_off=True))
 
         lbls = {}
         for key, caption in (
@@ -414,18 +421,27 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
             for wg in (row_f, k_l, v_l):
                 wg.bind("<Button-1>", _start_drag)
                 wg.bind("<B1-Motion>", _do_drag)
+                wg.bind("<ButtonRelease-1>", _end_drag)
 
         for wg in (card, hdr, t_lbl):
             wg.bind("<Button-1>", _start_drag)
             wg.bind("<B1-Motion>", _do_drag)
+            wg.bind("<ButtonRelease-1>", _end_drag)
 
         w.update_idletasks()
         sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
         ww, wh = w.winfo_reqwidth(), w.winfo_reqheight()
-        w.geometry(f"+{sw - ww - 18}+{sh - wh - 62}")
+        saved_pos = cfg.get("mini_hud_pos")
+        if isinstance(saved_pos, list) and len(saved_pos) == 2 and 0 <= saved_pos[0] < sw - 40 and 0 <= saved_pos[1] < sh - 40:
+            w.geometry(f"+{int(saved_pos[0])}+{int(saved_pos[1])}")
+        else:
+            w.geometry(f"+{sw - ww - 18}+{sh - wh - 62}")
+        w.lift()
         state["hud_win"] = w
         state["hud_lbls"] = lbls
         btn_hud.config(text="Mini HUD: ON", bg="#132620", fg=OK)
+        cfg["mini_hud_on"] = True
+        save_deter_config(base_dir, cfg)
 
     def _update_hud(cpu_tot, ram_pct, disk_tot, net_today, net_avg_bps):
         w = state.get("hud_win")
@@ -441,9 +457,11 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
     btn_pause = make_btn(bar, "Pausar", toggle_pause, "neutral", 8, 4, 9)
     btn_pause.pack(side="left", padx=(0, 4))
     make_btn(bar, "Reiniciar Explorer", restart_explorer, "neutral", 8, 4, 9).pack(side="left", padx=(0, 4))
-    btn_hud = make_btn(bar, "Mini HUD", toggle_hud, "neutral", 8, 4, 9)
+    btn_hud = make_btn(bar, "Mini HUD: OFF", toggle_hud, "neutral", 8, 4, 9)
     btn_hud.pack(side="left", padx=(0, 6))
     tk.Frame(bar, bg=BORDER, width=1).pack(side="left", fill="y", padx=4, pady=2)
+    if cfg.get("mini_hud_on", True):
+        root.after(250, toggle_hud)
 
     ttk.Combobox(bar, textvariable=prio_var, state="readonly", width=11, style="Dark.TCombobox", values=list(PRIORITY_CLASSES.keys())).pack(side="left", padx=(4, 6))
     ttk.Combobox(bar, textvariable=aff_var, state="readonly", width=16, style="Dark.TCombobox", values=list(aff_presets.keys())).pack(side="left", padx=(0, 6))
