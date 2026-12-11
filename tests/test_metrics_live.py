@@ -25,9 +25,9 @@ class TestNesasioMetricsLive(unittest.TestCase):
 
         # System (PID 4) debe tener Handles y Disk I/O reales > 0 incluso sin OpenProcess
         sys_pid = procs["system"][0]
-        h_cnt, _ram, _cpu, io_b = stats[sys_pid]
+        h_cnt, _ram, _cpu, rd_b, wr_b = stats[sys_pid]
         self.assertGreater(h_cnt, 100, "System debe reportar Handles reales desde el kernel")
-        self.assertGreater(io_b, 0, "System debe reportar E/S acumulada real desde el kernel")
+        self.assertGreater(rd_b + wr_b, 0, "System debe reportar E/S acumulada real desde el kernel")
 
         # Servicios Win32 + Drivers protegidos (0x3B)
         svcs = win_api.get_all_services()
@@ -45,7 +45,7 @@ class TestNesasioMetricsLive(unittest.TestCase):
     def test_02_live_disk_io_measurement(self):
         my_pid = os.getpid()
         _, stats_before = win_api.get_system_processes_snapshot()
-        io_before = stats_before[my_pid][3]
+        io_before = stats_before[my_pid][3] + stats_before[my_pid][4]
 
         # Escribir y leer 4 MB reales en disco temporal
         payload = os.urandom(1024 * 1024)
@@ -64,7 +64,7 @@ class TestNesasioMetricsLive(unittest.TestCase):
                 os.remove(tmp)
 
         _, stats_after = win_api.get_system_processes_snapshot()
-        io_delta = stats_after[my_pid][3] - io_before
+        io_delta = (stats_after[my_pid][3] + stats_after[my_pid][4]) - io_before
         self.assertGreaterEqual(io_delta, 4 * 1024 * 1024, f"Delta de Disco E/S insuficiente: {io_delta}")
         print(f"[OK] Disco E/S real medido en PID {my_pid}: +{io_delta / (1024 * 1024):.2f} MB (esperado >= 4.00 MB)")
 
@@ -135,15 +135,16 @@ class TestNesasioMetricsLive(unittest.TestCase):
     def test_04b_net_usage_store_persistence(self):
         with tempfile.TemporaryDirectory(prefix="nesasio_hist_") as td:
             s1 = net_etw.NetUsageStore(td)
-            s1.add_bytes("opera", 1024 * 1024)
-            s1.add_bytes("opera", 512 * 1024)
+            s1.add_tx_rx("opera", 512 * 1024, 1024 * 1024)
             s1.flush(force=True)
             # Simular cierre y reapertura de la app
             s2 = net_etw.NetUsageStore(td)
             day_b, mon_b = s2.get_totals("opera")
+            d_tx, d_rx = s2.get_today_tx_rx()
             self.assertEqual(day_b, 1536 * 1024)
             self.assertEqual(mon_b, 1536 * 1024)
-            print(f"[OK] Persistencia Red Hoy/Mes verificada tras reinicio: {day_b} B / {mon_b} B")
+            self.assertEqual((d_tx, d_rx), (512 * 1024, 1024 * 1024))
+            print(f"[OK] Persistencia Red Hoy/Mes/Env/Rec verificada tras reinicio: {day_b} B (Env={d_tx}, Rec={d_rx})")
 
     def test_05_live_etw_capture_if_admin(self):
         if not win_api.is_admin():

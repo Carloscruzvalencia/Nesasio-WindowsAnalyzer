@@ -371,6 +371,8 @@ class NetUsageStore:
         self._month = time.strftime("%Y-%m")
         self._daily = {}    # proc_lower -> bytes
         self._monthly = {}  # proc_lower -> bytes
+        self._daily_tx = 0
+        self._daily_rx = 0
         self._load()
 
     def _rollover_if_needed(self):
@@ -379,6 +381,8 @@ class NetUsageStore:
         if cur_day != self._day:
             self._day = cur_day
             self._daily = {}
+            self._daily_tx = 0
+            self._daily_rx = 0
             self._dirty = True
         if cur_mon != self._month:
             self._month = cur_mon
@@ -395,19 +399,26 @@ class NetUsageStore:
                 return
             if data.get("day") == self._day and isinstance(data.get("daily"), dict):
                 self._daily = {str(k).lower(): int(v) for k, v in data["daily"].items() if isinstance(v, (int, float)) and v > 0}
+                self._daily_tx = int(data.get("daily_tx", 0) or 0)
+                self._daily_rx = int(data.get("daily_rx", 0) or 0)
             if data.get("month") == self._month and isinstance(data.get("monthly"), dict):
                 self._monthly = {str(k).lower(): int(v) for k, v in data["monthly"].items() if isinstance(v, (int, float)) and v > 0}
         except (OSError, ValueError):
             pass
 
-    def add_bytes(self, proc_name, delta_bytes):
-        if delta_bytes <= 0 or not proc_name:
+    def add_tx_rx(self, proc_name, d_tx, d_rx):
+        d_tx = max(0, int(d_tx))
+        d_rx = max(0, int(d_rx))
+        delta = d_tx + d_rx
+        if delta <= 0 or not proc_name:
             return
         key = proc_name.lower()
         with self._lock:
             self._rollover_if_needed()
-            self._daily[key] = self._daily.get(key, 0) + int(delta_bytes)
-            self._monthly[key] = self._monthly.get(key, 0) + int(delta_bytes)
+            self._daily[key] = self._daily.get(key, 0) + delta
+            self._monthly[key] = self._monthly.get(key, 0) + delta
+            self._daily_tx += d_tx
+            self._daily_rx += d_rx
             self._dirty = True
 
     def get_totals(self, proc_name):
@@ -416,10 +427,10 @@ class NetUsageStore:
             self._rollover_if_needed()
             return self._daily.get(key, 0), self._monthly.get(key, 0)
 
-    def get_grand_totals(self):
+    def get_today_tx_rx(self):
         with self._lock:
             self._rollover_if_needed()
-            return sum(self._daily.values()), sum(self._monthly.values())
+            return self._daily_tx, self._daily_rx
 
     def flush(self, force=False):
         now = time.monotonic()
@@ -431,6 +442,8 @@ class NetUsageStore:
                 "month": self._month,
                 "daily": dict(self._daily),
                 "monthly": dict(self._monthly),
+                "daily_tx": self._daily_tx,
+                "daily_rx": self._daily_rx,
             }
             self._dirty = False
             self._last_flush = now

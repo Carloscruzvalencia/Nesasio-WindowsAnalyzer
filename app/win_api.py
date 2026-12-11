@@ -150,29 +150,6 @@ kernel32.GetCurrentProcess.argtypes = []
 kernel32.GetCurrentProcess.restype = wintypes.HANDLE
 
 
-class _MemoryStatusEx(ctypes.Structure):
-    _fields_ = [
-        ("dwLength", wintypes.DWORD),
-        ("dwMemoryLoad", wintypes.DWORD),
-        ("ullTotalPhys", ctypes.c_ulonglong),
-        ("ullAvailPhys", ctypes.c_ulonglong),
-        ("ullTotalPageFile", ctypes.c_ulonglong),
-        ("ullAvailPageFile", ctypes.c_ulonglong),
-        ("ullTotalVirtual", ctypes.c_ulonglong),
-        ("ullAvailVirtual", ctypes.c_ulonglong),
-        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-    ]
-
-
-def get_system_memory_percent():
-    """Devuelve el porcentaje real de RAM física en uso (0-100) vía GlobalMemoryStatusEx."""
-    ms = _MemoryStatusEx()
-    ms.dwLength = ctypes.sizeof(_MemoryStatusEx)
-    if kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
-        return int(ms.dwMemoryLoad)
-    return 0
-
-
 def is_admin():
     try:
         return bool(shell32.IsUserAnAdmin())
@@ -246,8 +223,9 @@ def get_system_processes_snapshot():
         procs.setdefault(key, []).append(pid)
         ram_bytes = spi.WorkingSetPrivateSize if spi.WorkingSetPrivateSize > 0 else spi.PrivatePageCount
         cpu_sec = (spi.KernelTime + spi.UserTime) / 1e7
-        io_bytes = max(0, int(spi.ReadTransferCount) + int(spi.WriteTransferCount))
-        pid_stats[pid] = (int(spi.HandleCount), ram_bytes / (1024.0 * 1024.0), cpu_sec, io_bytes)
+        rd_bytes = max(0, int(spi.ReadTransferCount))
+        wr_bytes = max(0, int(spi.WriteTransferCount))
+        pid_stats[pid] = (int(spi.HandleCount), ram_bytes / (1024.0 * 1024.0), cpu_sec, rd_bytes, wr_bytes)
         if not spi.NextEntryOffset:
             break
         off += spi.NextEntryOffset

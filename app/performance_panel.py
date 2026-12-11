@@ -2,7 +2,6 @@ import os
 import threading
 import time
 import tkinter as tk
-from collections import deque
 from tkinter import messagebox, ttk
 
 from net_etw import EtwNetworkMonitor, NetUsageStore
@@ -11,15 +10,14 @@ from panels import (
     BG,
     BORDER,
     DIM,
-    ELEVATED,
     MUTED,
-    OK,
     SURFACE,
     TEXT,
     WARN,
     ZEBRA_ALT,
     make_btn,
 )
+from tray_icon import TrayMonitorIcon
 from win_api import (
     PRIORITY_CLASSES,
     format_bytes,
@@ -28,7 +26,6 @@ from win_api import (
     get_process_gpu_usage,
     get_process_priority,
     get_running_services_by_pid,
-    get_system_memory_percent,
     get_system_processes_snapshot,
     get_tcp_connections_by_pid,
     load_deter_config,
@@ -62,12 +59,18 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
     etw_ok = etw_mon.start()
     net_store = NetUsageStore(base_dir)
 
+    def _restore_window():
+        if not state["closing"] and root.winfo_exists():
+            root.after(0, lambda: (root.deiconify(), root.lift(), root.focus_force()))
+
+    tray = TrayMonitorIcon(os.path.join(base_dir, "assets", "nesasio.ico"), on_activate=_restore_window)
+
     state = {
         "closing": False,
         "paused": False,
         "prev_cpu": {},       # pid -> (cpu_sec, mono_sec)
-        "prev_pid_net": {},   # pid -> total_bytes_seen (tx+rx) para acumular en net_store
-        "net_speed_hist": deque(maxlen=15),  # ~30s de muestras (bytes/s) para velocidad media
+        "prev_pid_net": {},   # pid -> (tx_seen, rx_seen)
+        "max_net_bps": 0.0,   # velocidad máxima de red observada (bytes/s)
         "last_net_tick": time.monotonic(),
         "exe_cache": {},      # pid -> path
         "gpu_by_pid": {},     # pid -> gpu_pct
@@ -79,8 +82,6 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
         "initialized": False,
         "last_rows": [],
         "row_map": {},
-        "hud_win": None,
-        "hud_lbls": {},
     }
 
     # --- Barra superior única: Pausar, Reiniciar Explorer, Prioridad/Afinidad, Buscar y Cerrar ---
@@ -357,111 +358,10 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
     tv.bind("<Button-3>", on_right_click)
 
     # --- Poblar la barra superior con los controles de proceso + búsqueda ---
-    def _close_hud(save_off=True):
-        w = state.get("hud_win")
-        state["hud_win"] = None
-        state["hud_lbls"] = {}
-        if w and w.winfo_exists():
-            w.destroy()
-        btn_hud.config(text="Mini HUD: OFF", bg=ELEVATED, fg=TEXT)
-        if save_off:
-            cfg["mini_hud_on"] = False
-            save_deter_config(base_dir, cfg)
-
-    def toggle_hud():
-        if state["hud_win"] and state["hud_win"].winfo_exists():
-            _close_hud(save_off=True)
-            return
-        w = tk.Toplevel(root)
-        w.overrideredirect(True)
-        w.attributes("-topmost", True)
-        try:
-            w.attributes("-alpha", 0.94)
-        except tk.TclError:
-            pass
-        w.configure(bg=BORDER)
-        card = tk.Frame(w, bg=SURFACE, padx=12, pady=9)
-        card.pack(padx=1, pady=1)
-
-        drag = {"x": 0, "y": 0}
-
-        def _start_drag(ev):
-            drag["x"], drag["y"] = ev.x_root - w.winfo_x(), ev.y_root - w.winfo_y()
-
-        def _do_drag(ev):
-            w.geometry(f"+{ev.x_root - drag['x']}+{ev.y_root - drag['y']}")
-
-        def _end_drag(_ev):
-            cfg["mini_hud_pos"] = [w.winfo_x(), w.winfo_y()]
-            save_deter_config(base_dir, cfg)
-
-        hdr = tk.Frame(card, bg=SURFACE)
-        hdr.pack(fill="x", pady=(0, 4))
-        t_lbl = tk.Label(hdr, text="Nesasio · Monitor", bg=SURFACE, fg=MUTED, font=("Segoe UI", 8, "bold"))
-        t_lbl.pack(side="left")
-        x_btn = tk.Label(hdr, text="×", bg=SURFACE, fg=MUTED, font=("Segoe UI", 10, "bold"), cursor="hand2", padx=4)
-        x_btn.pack(side="right")
-        x_btn.bind("<Button-1>", lambda _e: _close_hud(save_off=True))
-
-        lbls = {}
-        for key, caption in (
-            ("cpu", "CPU"),
-            ("ram", "Memoria"),
-            ("disk", "Disco total"),
-            ("net_tot", "Red total"),
-            ("net_avg", "Vel. red prom."),
-        ):
-            row_f = tk.Frame(card, bg=SURFACE)
-            row_f.pack(fill="x", pady=1)
-            k_l = tk.Label(row_f, text=caption, bg=SURFACE, fg=MUTED, font=("Segoe UI", 9), anchor="w", width=13)
-            k_l.pack(side="left")
-            v_l = tk.Label(row_f, text="--", bg=SURFACE, fg=TEXT, font=("Consolas", 9, "bold"), anchor="e", width=11)
-            v_l.pack(side="right")
-            lbls[key] = v_l
-            for wg in (row_f, k_l, v_l):
-                wg.bind("<Button-1>", _start_drag)
-                wg.bind("<B1-Motion>", _do_drag)
-                wg.bind("<ButtonRelease-1>", _end_drag)
-
-        for wg in (card, hdr, t_lbl):
-            wg.bind("<Button-1>", _start_drag)
-            wg.bind("<B1-Motion>", _do_drag)
-            wg.bind("<ButtonRelease-1>", _end_drag)
-
-        w.update_idletasks()
-        sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
-        ww, wh = w.winfo_reqwidth(), w.winfo_reqheight()
-        saved_pos = cfg.get("mini_hud_pos")
-        if isinstance(saved_pos, list) and len(saved_pos) == 2 and 0 <= saved_pos[0] < sw - 40 and 0 <= saved_pos[1] < sh - 40:
-            w.geometry(f"+{int(saved_pos[0])}+{int(saved_pos[1])}")
-        else:
-            w.geometry(f"+{sw - ww - 18}+{sh - wh - 62}")
-        w.lift()
-        state["hud_win"] = w
-        state["hud_lbls"] = lbls
-        btn_hud.config(text="Mini HUD: ON", bg="#132620", fg=OK)
-        cfg["mini_hud_on"] = True
-        save_deter_config(base_dir, cfg)
-
-    def _update_hud(cpu_tot, ram_pct, disk_tot, net_today, net_avg_bps):
-        w = state.get("hud_win")
-        lbls = state.get("hud_lbls")
-        if not w or not w.winfo_exists() or not lbls:
-            return
-        lbls["cpu"].config(text=f"{min(100.0, cpu_tot):.0f}%")
-        lbls["ram"].config(text=f"{ram_pct}%")
-        lbls["disk"].config(text=format_bytes(disk_tot))
-        lbls["net_tot"].config(text=format_bytes(net_today))
-        lbls["net_avg"].config(text=f"{format_bytes(net_avg_bps)}/s")
-
     btn_pause = make_btn(bar, "Pausar", toggle_pause, "neutral", 8, 4, 9)
     btn_pause.pack(side="left", padx=(0, 4))
-    make_btn(bar, "Reiniciar Explorer", restart_explorer, "neutral", 8, 4, 9).pack(side="left", padx=(0, 4))
-    btn_hud = make_btn(bar, "Mini HUD: OFF", toggle_hud, "neutral", 8, 4, 9)
-    btn_hud.pack(side="left", padx=(0, 6))
+    make_btn(bar, "Reiniciar Explorer", restart_explorer, "neutral", 8, 4, 9).pack(side="left", padx=(0, 6))
     tk.Frame(bar, bg=BORDER, width=1).pack(side="left", fill="y", padx=4, pady=2)
-    if cfg.get("mini_hud_on", True):
-        root.after(250, toggle_hud)
 
     ttk.Combobox(bar, textvariable=prio_var, state="readonly", width=11, style="Dark.TCombobox", values=list(PRIORITY_CLASSES.keys())).pack(side="left", padx=(4, 6))
     ttk.Combobox(bar, textvariable=aff_var, state="readonly", width=16, style="Dark.TCombobox", values=list(aff_presets.keys())).pack(side="left", padx=(0, 6))
@@ -562,6 +462,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
                 new_pct, new_tx, new_rx, new_disk = {}, {}, {}, {}
                 h_by_proc, ram_by_proc = {}, {}
                 tick_net_delta = 0
+                tot_disk_rd, tot_disk_wr = 0, 0
                 alive_pids = set()
                 for pname, pids in procs.items():
                     p_sum, tx_sum, rx_sum, io_sum, h_sum, ram_sum = 0.0, 0, 0, 0, 0, 0.0
@@ -571,19 +472,21 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
                         if net_b:
                             tx_sum += net_b[0]
                             rx_sum += net_b[1]
-                            cur_tot = net_b[0] + net_b[1]
-                            prev_tot = state["prev_pid_net"].get(pid, 0)
-                            if cur_tot > prev_tot:
-                                d_b = cur_tot - prev_tot
-                                tick_net_delta += d_b
-                                net_store.add_bytes(pname, d_b)
-                                state["prev_pid_net"][pid] = cur_tot
+                            p_tx, p_rx = state["prev_pid_net"].get(pid, (0, 0))
+                            d_tx = max(0, net_b[0] - p_tx)
+                            d_rx = max(0, net_b[1] - p_rx)
+                            if d_tx or d_rx:
+                                tick_net_delta += d_tx + d_rx
+                                net_store.add_tx_rx(pname, d_tx, d_rx)
+                                state["prev_pid_net"][pid] = (net_b[0], net_b[1])
                         st_info = pid_stats.get(pid)
                         if st_info is not None:
-                            h_c, ram_c, ct, io_c = st_info
+                            h_c, ram_c, ct, rd_c, wr_c = st_info
                             h_sum += h_c
                             ram_sum += ram_c
-                            io_sum += io_c
+                            io_sum += rd_c + wr_c
+                            tot_disk_rd += rd_c
+                            tot_disk_wr += wr_c
                             if pid not in (0, my_pid):
                                 prev = state["prev_cpu"].get(pid)
                                 state["prev_cpu"][pid] = (ct, now)
@@ -601,15 +504,17 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
                 net_store.flush()
                 dt_net = max(0.5, now - state["last_net_tick"])
                 state["last_net_tick"] = now
-                state["net_speed_hist"].append(tick_net_delta / dt_net)
-                if state["hud_win"] and not state["closing"]:
-                    cpu_tot = sum(new_pct.values())
-                    ram_pct = get_system_memory_percent()
-                    disk_tot = sum(new_disk.values())
-                    net_today, _net_mon = net_store.get_grand_totals()
-                    hist = state["net_speed_hist"]
-                    avg_bps = (sum(hist) / len(hist)) if hist else 0.0
-                    root.after(0, lambda c=cpu_tot, m=ram_pct, d=disk_tot, n=net_today, a=avg_bps: _update_hud(c, m, d, n, a))
+                cur_bps = tick_net_delta / dt_net
+                state["max_net_bps"] = max(state["max_net_bps"], cur_bps)
+                day_tx, day_rx = net_store.get_today_tx_rx()
+                disk_wr_clean = max(0, tot_disk_wr - sum(new_tx.values()))
+                disk_rd_clean = max(0, tot_disk_rd - sum(new_rx.values()))
+                tray.update_tooltip(
+                    f"Vel Máx: {format_bytes(state['max_net_bps'])}/s\n"
+                    f"Vel Act: {format_bytes(cur_bps)}/s\n"
+                    f"Red Env: {format_bytes(day_tx)} | Rec: {format_bytes(day_rx)}\n"
+                    f"Disco Esc: {format_bytes(disk_wr_clean)} | Lec: {format_bytes(disk_rd_clean)}"
+                )
                 for dead in list(state["prev_cpu"]):
                     if dead not in alive_pids:
                         state["prev_cpu"].pop(dead, None)
@@ -700,9 +605,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
 
     def shutdown():
         state["closing"] = True
-        w = state.get("hud_win")
-        if w and w.winfo_exists():
-            w.destroy()
+        tray.stop()
         net_store.flush(force=True)
         etw_mon.stop()
 
