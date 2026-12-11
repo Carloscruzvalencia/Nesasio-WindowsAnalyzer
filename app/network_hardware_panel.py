@@ -71,8 +71,8 @@ def _parse_json_list(raw):
 
 
 def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
-    """Pestaña Red y Sistema: Red (Máximo/Eco/Mínimo) + Firewall 1 clic, SMART y Drivers (WU + Winget/Choco)."""
-    loaded = {"net": False, "smart": False, "drv": False}
+    """Pestaña Red y Sistema: Red (Máximo/Eco/Mínimo) + Firewall, SMART, Sensores del PC y Drivers."""
+    loaded = {"net": False, "smart": False, "sensors": False, "drv": False}
     sub_frames = {}
 
     def switch_sub(tid):
@@ -92,17 +92,19 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
                 refresh_link_speed()
             elif tid == "smart":
                 scan_smart()
+            elif tid == "sensors":
+                scan_sensors()
             elif tid == "drv":
                 scan_drivers()
 
     sub_btns, sub_lines = _make_subnav(
         parent,
-        [("net", "Red y Firewall"), ("smart", "Salud de Discos (SMART)"), ("drv", "Drivers y Backup")],
+        [("net", "Red y Firewall"), ("smart", "Salud de Discos (SMART)"), ("sensors", "Sensores del PC"), ("drv", "Drivers y Backup")],
         switch_sub,
     )
     body = tk.Frame(parent, bg=BG)
     body.pack(fill="both", expand=True)
-    for k in ("net", "smart", "drv"):
+    for k in ("net", "smart", "sensors", "drv"):
         sub_frames[k] = tk.Frame(body, bg=BG)
 
     # ==================== SUB-VISTA 1: RED (MÁX/ECO/MÍN) Y FIREWALL ====================
@@ -642,6 +644,167 @@ def build_net_hw_tab(parent, root, base_dir, status_bar, on_health_change=None):
     bar_s.pack(fill="x", padx=12, pady=(0, 8))
     make_btn(bar_s, "Actualizar sensores SMART", scan_smart, "primary", 12, 4, 9).pack(side="left")
     tk.Label(bar_s, text="Nota: algunos controladores RAID/USB requieren ejecutar como Administrador para leer temperatura y desgaste.", bg=SURFACE, fg=DIM, font=("Segoe UI", 8)).pack(side="right")
+
+    # ==================== SUB-VISTA 3: SENSORES DEL PC ====================
+    f_sen = sub_frames["sensors"]
+    top_sen = tk.Frame(f_sen, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+    top_sen.pack(fill="x", padx=12, pady=(10, 8))
+    tk.Label(top_sen, text="Lectura completa de sensores y telemetría de hardware (CPU, GPU, Temperaturas, Batería, RAM, Discos y PnP)", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
+    lbl_sen_cnt = tk.Label(top_sen, text="Sin escanear", bg=ELEVATED, fg=MUTED, font=("Consolas", 9), padx=10, pady=3)
+    lbl_sen_cnt.pack(side="right")
+
+    sen_wrap = tk.Frame(f_sen, bg=BG, highlightbackground=BORDER, highlightthickness=1)
+    sen_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+    tv_sen = ttk.Treeview(sen_wrap, columns=("cat", "name", "val", "det"), show="headings", style="Dark.Treeview")
+    for cid, h, w, anc in [
+        ("cat", "Categoría", 150, "w"),
+        ("name", "Sensor / Parámetro", 260, "w"),
+        ("val", "Valor", 210, "w"),
+        ("det", "Detalle / Origen", 340, "w"),
+    ]:
+        tv_sen.heading(cid, text=h)
+        tv_sen.column(cid, width=w, anchor=anc)
+    vsb_sen = ttk.Scrollbar(sen_wrap, orient="vertical", command=tv_sen.yview, style="Dark.Vertical.TScrollbar")
+    tv_sen.configure(yscrollcommand=vsb_sen.set)
+    tv_sen.pack(side="left", fill="both", expand=True)
+    vsb_sen.pack(side="right", fill="y")
+    tv_sen.tag_configure("e", background=BG, foreground=TEXT)
+    tv_sen.tag_configure("o", background=ZEBRA_ALT, foreground=TEXT)
+    tv_sen.tag_configure("ok", background="#132620", foreground=OK)
+    tv_sen.tag_configure("warn", background="#241D12", foreground=WARN)
+    tv_sen.tag_configure("bad", background="#261316", foreground="#F87171")
+
+    sensor_rows = []
+
+    def scan_sensors():
+        status_bar.start("Extrayendo sensores de hardware del sistema")
+
+        def worker():
+            ps = (
+                "$rows = New-Object System.Collections.Generic.List[object]\n"
+                "function Add-Row($c,$n,$v,$d,$s='info') { $rows.Add([pscustomobject]@{Cat=$c;Name=$n;Val=[string]$v;Det=[string]$d;Sev=$s}) }\n"
+                "# 1. CPU & Placa\n"
+                "$cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1\n"
+                "if ($cpu) {\n"
+                "  Add-Row 'CPU' 'Procesador' $cpu.Name ($cpu.NumberOfCores.ToString() + ' núcleos / ' + $cpu.NumberOfLogicalProcessors + ' hilos')\n"
+                "  Add-Row 'CPU' 'Frecuencia actual / máxima' ($cpu.CurrentClockSpeed.ToString() + ' MHz / ' + $cpu.MaxClockSpeed + ' MHz') ('Carga: ' + $cpu.LoadPercentage + '%')\n"
+                "  if ($cpu.CurrentVoltage) { Add-Row 'CPU' 'Voltaje CPU (WMI)' ([math]::Round($cpu.CurrentVoltage/10.0, 2).ToString() + ' V') 'Win32_Processor' }\n"
+                "}\n"
+                "$bb = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue | Select-Object -First 1\n"
+                "$bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue | Select-Object -First 1\n"
+                "if ($bb) { Add-Row 'Placa y BIOS' 'Placa base' ($bb.Manufacturer + ' ' + $bb.Product) ('BIOS: ' + $bios.SMBIOSBIOSVersion) }\n"
+                "# 2. Zonas térmicas ACPI / PerfCounters\n"
+                "$tz = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue\n"
+                "foreach ($t in $tz) {\n"
+                "  $c = [math]::Round(($t.CurrentTemperature - 2732) / 10.0, 1)\n"
+                "  $sev = if ($c -ge 85) { 'bad' } elseif ($c -ge 70) { 'warn' } else { 'ok' }\n"
+                "  Add-Row 'Temperatura (ACPI)' $t.InstanceName ($c.ToString() + ' °C') 'MSAcpi_ThermalZoneTemperature' $sev\n"
+                "}\n"
+                "$tzp = Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue\n"
+                "foreach ($t in $tzp) {\n"
+                "  if ($t.Temperature -gt 200) {\n"
+                "    $c = [math]::Round($t.Temperature - 273.15, 1)\n"
+                "    $sev = if ($c -ge 85) { 'bad' } elseif ($c -ge 70) { 'warn' } else { 'ok' }\n"
+                "    Add-Row 'Temperatura (Zona)' $t.Name ($c.ToString() + ' °C') ('Throttle: ' + $t.ThrottleReasons) $sev\n"
+                "  }\n"
+                "}\n"
+                "# 3. GPU (NVIDIA nvidia-smi + Win32_VideoController)\n"
+                "$nv = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue\n"
+                "if ($nv) {\n"
+                "  $nvOut = & $nv.Source --query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw,fan.speed,clocks.current.graphics,clocks.current.memory --format=csv,noheader,nounits 2>$null\n"
+                "  foreach ($ln in $nvOut) {\n"
+                "    $p = $ln -split ',\\s*'\n"
+                "    if ($p.Count -ge 9) {\n"
+                "      $gt = [double]$p[1]; $gsev = if ($gt -ge 83) { 'bad' } elseif ($gt -ge 72) { 'warn' } else { 'ok' }\n"
+                "      Add-Row 'GPU (NVIDIA)' 'Modelo y temperatura' ($p[0] + ' · ' + $p[1] + ' °C') ('Uso GPU: ' + $p[2] + '% · Fan: ' + $p[6] + '%') $gsev\n"
+                "      Add-Row 'GPU (NVIDIA)' 'VRAM usada / total' ($p[3] + ' MB / ' + $p[4] + ' MB') ('Consumo: ' + $p[5] + ' W')\n"
+                "      Add-Row 'GPU (NVIDIA)' 'Frecuencias (Core / Mem)' ($p[7] + ' MHz / ' + $p[8] + ' MHz') 'nvidia-smi en vivo'\n"
+                "    }\n"
+                "  }\n"
+                "}\n"
+                "Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {\n"
+                "  $res = if ($_.CurrentHorizontalResolution) { $_.CurrentHorizontalResolution.ToString() + 'x' + $_.CurrentVerticalResolution + ' @ ' + $_.CurrentRefreshRate + ' Hz' } else { '-' }\n"
+                "  Add-Row 'GPU (Windows)' $_.Name ('Driver ' + $_.DriverVersion) $res\n"
+                "}\n"
+                "# 4. Batería y Energía\n"
+                "$bat = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1\n"
+                "$bst = Get-CimInstance -Namespace root/wmi -ClassName BatteryStatus -ErrorAction SilentlyContinue | Select-Object -First 1\n"
+                "$bsd = Get-CimInstance -Namespace root/wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1\n"
+                "$bfc = Get-CimInstance -Namespace root/wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue | Select-Object -First 1\n"
+                "$bcc = Get-CimInstance -Namespace root/wmi -ClassName BatteryCycleCount -ErrorAction SilentlyContinue | Select-Object -First 1\n"
+                "if ($bat) {\n"
+                "  $stTxt = if ($bst -and $bst.Charging) { 'Cargando' } elseif ($bst -and $bst.Discharging) { 'Descargando' } elseif ($bst -and $bst.PowerOnline) { 'Enchufada (En espera / Conservación)' } else { 'Batería' }\n"
+                "  Add-Row 'Batería' ('Carga actual (' + $bat.Name + ')') ($bat.EstimatedChargeRemaining.ToString() + '% · ' + $stTxt) ('Voltaje: ' + $(if($bst){[math]::Round($bst.Voltage/1000.0,2).ToString() + ' V'}else{'N/D'}))\n"
+                "  if ($bsd -and $bfc -and $bsd.DesignedCapacity -gt 0) {\n"
+                "    $health = [math]::Round(($bfc.FullChargedCapacity / $bsd.DesignedCapacity) * 100, 1)\n"
+                "    $wear = [math]::Round(100 - $health, 1)\n"
+                "    $bsev = if ($health -lt 60) { 'bad' } elseif ($health -lt 80) { 'warn' } else { 'ok' }\n"
+                "    Add-Row 'Batería' 'Salud / Desgaste batería' ($health.ToString() + '% salud (' + $wear + '% desgaste)') ($bfc.FullChargedCapacity.ToString() + ' / ' + $bsd.DesignedCapacity + ' mWh · Ciclos: ' + $(if($bcc){$bcc.CycleCount}else{'N/D'})) $bsev\n"
+                "  }\n"
+                "  if ($bst) {\n"
+                "    Add-Row 'Batería' 'Tasa carga / descarga' ('+' + $bst.ChargeRate + ' mW / -' + $bst.DischargeRate + ' mW') ('Capacidad restante: ' + $bst.RemainingCapacity + ' mWh')\n"
+                "  }\n"
+                "}\n"
+                "$pwr = (powercfg /getactivescheme 2>$null) -join ' '\n"
+                "if ($pwr) { Add-Row 'Energía' 'Plan de energía activo' ($pwr -replace '^.*\\((.+)\\).*$','$1') $pwr }\n"
+                "# 5. Memoria RAM física\n"
+                "$os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue\n"
+                "if ($os) {\n"
+                "  $tot = [math]::Round($os.TotalVisibleMemorySize / 1MB, 2)\n"
+                "  $free = [math]::Round($os.FreePhysicalMemory / 1MB, 2)\n"
+                "  $used = [math]::Round($tot - $free, 2)\n"
+                "  Add-Row 'Memoria RAM' 'Uso actual' ($used.ToString() + ' GB / ' + $tot + ' GB') ('Libre: ' + $free + ' GB')\n"
+                "}\n"
+                "Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue | ForEach-Object {\n"
+                "  $gb = [math]::Round($_.Capacity / 1GB, 0)\n"
+                "  Add-Row 'Memoria RAM' ('Módulo ' + $_.DeviceLocator) ($gb.ToString() + ' GB @ ' + $_.ConfiguredClockSpeed + ' MHz') ($_.Manufacturer + ' · ' + $_.ConfiguredVoltage + ' mV')\n"
+                "}\n"
+                "# 6. Discos (SMART Temperatura y Desgaste)\n"
+                "Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {\n"
+                "  $c = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue\n"
+                "  $t = if ($c -and $null -ne $c.Temperature) { $c.Temperature.ToString() + ' °C' } else { 'N/D' }\n"
+                "  $w = if ($c -and $null -ne $c.Wear) { $c.Wear.ToString() + '% desgaste' } else { 'Desgaste N/D' }\n"
+                "  Add-Row 'Disco (SMART)' $_.FriendlyName ($t + ' · ' + $w) ($_.MediaType + ' / ' + $_.BusType + ' · Salud: ' + $_.HealthStatus)\n"
+                "}\n"
+                "# 7. Ventiladores, Sondas y Sensores PnP\n"
+                "Get-CimInstance Win32_Fan -ErrorAction SilentlyContinue | ForEach-Object { Add-Row 'Ventilador' $_.Name ($_.Status) 'Win32_Fan' }\n"
+                "Get-PnpDevice -Class Sensor -ErrorAction SilentlyContinue | ForEach-Object { Add-Row 'Sensor PnP' $_.FriendlyName $_.Status $_.InstanceId }\n"
+                "$rows | ConvertTo-Json -Compress"
+            )
+            items = _parse_json_list(run_ps_capture(ps, timeout=18))
+
+            def _ui():
+                if not parent.winfo_exists():
+                    return
+                sensor_rows[:] = items
+                tv_sen.delete(*tv_sen.get_children())
+                for idx, it in enumerate(items):
+                    sev = str(it.get("Sev") or "info")
+                    tag = sev if sev in ("ok", "warn", "bad") else ("e" if idx % 2 == 0 else "o")
+                    tv_sen.insert("", "end", values=(
+                        it.get("Cat", ""), it.get("Name", ""), it.get("Val", ""), it.get("Det", ""),
+                    ), tags=(tag,))
+                lbl_sen_cnt.config(text=f"{len(items)} lecturas detectadas")
+                status_bar.finish(True, f"Sensores del PC · {len(items)} lecturas de hardware")
+
+            root.after(0, _ui)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def copy_sensors_report():
+        if not sensor_rows:
+            messagebox.showinfo("Sin datos", "Primero pulsa 'Actualizar sensores'.")
+            return
+        lines = [f"[{r.get('Cat','')}] {r.get('Name','')}: {r.get('Val','')} ({r.get('Det','')})" for r in sensor_rows]
+        root.clipboard_clear()
+        root.clipboard_append("\n".join(lines))
+        status_bar.finish(True, f"Copiadas {len(lines)} lecturas de sensores al portapapeles")
+
+    bar_sen = tk.Frame(f_sen, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+    bar_sen.pack(fill="x", padx=12, pady=(0, 8))
+    make_btn(bar_sen, "Actualizar sensores", scan_sensors, "primary", 12, 4, 9).pack(side="left", padx=(0, 6))
+    make_btn(bar_sen, "Copiar reporte", copy_sensors_report, "neutral", 10, 4, 9).pack(side="left")
+    tk.Label(bar_sen, text="Nota: ejecutar como Administrador habilita zonas térmicas ACPI y contadores SMART adicionales.", bg=SURFACE, fg=DIM, font=("Segoe UI", 8)).pack(side="right")
 
     # ==================== SUB-VISTA 3: DRIVERS, ACTUALIZACIONES Y BACKUP ====================
     f_dr = sub_frames["drv"]

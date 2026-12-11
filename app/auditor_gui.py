@@ -63,10 +63,10 @@ from win_api import (
 FILTER_OPTIONS = [
     "Todos", "Con inicios (> 0)", "Activos ahora", "Todos los Servicios",
     "Detectado activo (PC)",
-    "Telemetria y Diagnostico", "Red y Acceso Remoto", "Xbox y Tienda MS",
-    "Hardware y Sensores", "Telefonia, GPS y Modem", "Nube y Usuario",
-    "Terceros y Audio/Graficos", "Hyper-V (VM)", "Copias y Sistema",
-    "Procesos / Apps", "Tareas / Registro",
+    "Telemetría y Diagnóstico", "Red y Acceso Remoto", "Xbox, Gaming y Store",
+    "Hardware, Audio y Sensores", "Telefonía, GPS y Módem", "Nube y Cuenta de Usuario",
+    "Actualizadores y Terceros", "Empresa y Dominio", "Hyper-V (VM)",
+    "Sistema y Almacenamiento", "Procesos / Apps", "Tareas / Registro",
 ]
 
 

@@ -188,49 +188,74 @@ IMPACT_MAP = {
     "turnoffwindowscopilot": "Desactiva Windows Copilot",
     "disablewindowsconsumerfeatures": "Evita instalacion automatica de apps sugeridas/bloatware",
     "crossdeviceresume": "Desactiva 'Reanudar desde el teléfono' (Cross-Device Resume de Windows 11)",
+    "diagtrack": "Detiene el envío de telemetría de uso y diagnóstico a Microsoft",
+    "dmwappushservice": "Detiene el enrutamiento de mensajes push WAP usado por telemetría",
+    "wersvc": "Desactiva el envío automático de informes de fallos a Microsoft",
+    "wercplsupport": "Desactiva el historial de informes de fallos en el Panel de control",
+    "dps": "Desactiva el diagnóstico automático de problemas de Windows",
+    "wdiservicehost": "Desactiva el host de servicios de diagnóstico de rendimiento",
+    "wdisystemhost": "Desactiva el host del sistema de diagnóstico de rendimiento",
+    "diagsvc": "Desactiva la ejecución automática de paquetes de diagnóstico",
+    "troubleshootingsvc": "Desactiva el solucionador automático recomendado de Windows",
+    "pcasvc": "Desactiva el Asistente de compatibilidad para programas antiguos",
+    "wisvc": "Desactiva el programa Windows Insider (compilaciones beta)",
+    "wuqisvc": "Desactiva métricas de calidad y recomendaciones de Windows 11",
+    "whesvc": "Desactiva trazas locales de salud y rendimiento (Windows Health)",
+    "inventorysvc": "Desactiva el inventario en segundo plano de compatibilidad de apps",
+    "retaildemo": "Desactiva el modo demostración de tiendas/escaparate",
+    "edgeupdate": "Desactiva la actualización automática en segundo plano de Edge",
+    "edgeupdatem": "Desactiva el servicio auxiliar de actualización de Microsoft Edge",
+    "axinstsv": "Desactiva el instalador heredado de controles ActiveX",
+    "shpamsvc": "Desactiva gestión de cuentas en modo PC compartido (aulas/oficinas)",
+    "snmptrap": "Desactiva recepción de alertas SNMP de equipos de red corporativos",
 }
 
 CATEGORY_SETS = [
-    ("Telemetria y Diagnostico", {
+    ("Telemetría y Diagnóstico", {
         "diagtrack", "dmwappushservice", "wersvc", "wercplsupport", "dps", "wdiservicehost",
         "wdisystemhost", "diagsvc", "troubleshootingsvc", "pcasvc", "wisvc", "wuqisvc",
-        "inventorysvc", "retaildemo", "edgeupdate", "edgeupdatem",
+        "whesvc", "inventorysvc",
     }),
     ("Red y Acceso Remoto", {
         "ssdpsrv", "upnphost", "fdrespub", "fdphost", "lmhosts", "remoteregistry", "winrm",
         "termservice", "sessionenv", "umrdpservice", "icssvc", "wcncsvc", "dusmsvc",
-        "axinstsv", "shpamsvc", "snmptrap", "iphlpsvc", "lanmanserver", "policyagent", "rmsvc",
+        "snmptrap", "iphlpsvc", "lanmanserver", "policyagent", "rmsvc",
     }),
-    ("Xbox y Tienda MS", {
+    ("Xbox, Gaming y Store", {
         "xblauthmanager", "xblgamesave", "xboxgipsvc", "xboxnetapisvc", "wlidsvc",
-        "pushtoinstall", "dosvc", "walletservice", "semgrsvc", "installservice", "clipsvc",
+        "pushtoinstall", "dosvc", "installservice", "clipsvc", "bcastdvruserservice",
+        "gameinputredistservice",
     }),
-    ("Hardware y Sensores", {
+    ("Hardware, Audio y Sensores", {
         "wbiosrvc", "scardsvr", "scdeviceenum", "scpolicysvc", "sensordataservice",
         "sensorservice", "sensrsvc", "penservice", "spooler", "printnotify",
-        "printworkflowusersvc", "fax", "displayenhancementservice",
+        "printworkflowusersvc", "fax", "displayenhancementservice", "walletservice",
+        "semgrsvc", "bthavctpsvc", "shellhwdetection",
     }),
-    ("Telefonia, GPS y Modem", {
+    ("Telefonía, GPS y Módem", {
         "phonesvc", "tapisrv", "smsrouter", "wwansvc", "mcmsvc", "mapsbroker",
         "lfsvc", "autotimesvc",
     }),
-    ("Nube y Usuario", {
+    ("Nube y Cuenta de Usuario", {
         "cdpsvc", "cdpusersvc", "onesyncsvc", "cloudbackuprestoresvc", "pimindexmaintenancesvc",
-        "unistoresvc", "userdatasvc", "messagingservice", "bcastdvruserservice",
-        "wpnservice", "wpnuserservice", "cbdhsvc", "npsmsvc",
+        "unistoresvc", "userdatasvc", "messagingservice", "wpnservice", "wpnuserservice",
+        "cbdhsvc", "npsmsvc",
     }),
-    ("Terceros y Audio/Graficos", {
+    ("Actualizadores y Terceros", {
         "*igcc*", "igfxcuiservice2.0.0.0", "dolbydaxapi", "fmservice*", "fmaposervice",
         "fvsvc", "libreofficemaintenance", "googleupdater*", "jhi_service", "cplspcon",
         "cphs", "intel(r) capability licensing service tcp ip interface",
         "googlechromeelevationservice", "intel(r) tpm provisioning service",
-        "gameinputredistservice",
+        "edgeupdate", "edgeupdatem",
     }),
-    ("Copias y Sistema", {
-        "fhsvc", "sdrsvc", "sysmain", "trkwks", "wmpnetworksvc", "workfolderssvc",
-        "wpcmonsvc", "wsaifabricsvc", "netlogon", "refsdedupsvc", "adpsvc", "entappsvc",
-        "dmenrollmentsvc", "iastorafsservice", "lms", "embeddedmode", "dcsvc",
-        "certpropsvc", "dssvc", "wsearch", "storsvc", "usosvc",
+    ("Empresa y Dominio", {
+        "netlogon", "adpsvc", "entappsvc", "dmenrollmentsvc", "dcsvc", "certpropsvc",
+        "dssvc", "workfolderssvc", "embeddedmode", "retaildemo", "axinstsv", "shpamsvc",
+        "hvhost", "refsdedupsvc",
+    }),
+    ("Sistema y Almacenamiento", {
+        "fhsvc", "sdrsvc", "sysmain", "trkwks", "wmpnetworksvc", "wpcmonsvc",
+        "wsaifabricsvc", "iastorafsservice", "lms", "wsearch", "storsvc", "usosvc",
     }),
 ]
 
@@ -488,7 +513,7 @@ def get_service_category(nombre):
     for cat_name, names in CATEGORY_SETS:
         if low in names:
             return cat_name
-    return "Copias y Sistema"
+    return "Sistema y Almacenamiento"
 
 
 def get_net_sync_status():
