@@ -416,6 +416,11 @@ class NetUsageStore:
             self._rollover_if_needed()
             return self._daily.get(key, 0), self._monthly.get(key, 0)
 
+    def get_grand_totals(self):
+        with self._lock:
+            self._rollover_if_needed()
+            return sum(self._daily.values()), sum(self._monthly.values())
+
     def flush(self, force=False):
         now = time.monotonic()
         with self._lock:

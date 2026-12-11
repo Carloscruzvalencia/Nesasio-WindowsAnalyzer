@@ -150,6 +150,29 @@ kernel32.GetCurrentProcess.argtypes = []
 kernel32.GetCurrentProcess.restype = wintypes.HANDLE
 
 
+class _MemoryStatusEx(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", wintypes.DWORD),
+        ("dwMemoryLoad", wintypes.DWORD),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+def get_system_memory_percent():
+    """Devuelve el porcentaje real de RAM física en uso (0-100) vía GlobalMemoryStatusEx."""
+    ms = _MemoryStatusEx()
+    ms.dwLength = ctypes.sizeof(_MemoryStatusEx)
+    if kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+        return int(ms.dwMemoryLoad)
+    return 0
+
+
 def is_admin():
     try:
         return bool(shell32.IsUserAnAdmin())
