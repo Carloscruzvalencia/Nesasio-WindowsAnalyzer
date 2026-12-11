@@ -198,6 +198,13 @@ def enable_debug_privilege():
         kernel32.CloseHandle(tok)
 
 
+shell32.ShellExecuteW.argtypes = [
+    wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR,
+    wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_int,
+]
+shell32.ShellExecuteW.restype = ctypes.c_void_p
+
+
 def require_admin_or_relaunch(script_path):
     """Obliga a ejecutar Nesasio como Administrador (salvo en pruebas headless con NESASIO_NO_ELEVATE=1)."""
     if is_admin() or os.environ.get("NESASIO_NO_ELEVATE") == "1":
@@ -205,7 +212,7 @@ def require_admin_or_relaunch(script_path):
         return True
     params = f'-B "{os.path.abspath(script_path)}"'
     rc = shell32.ShellExecuteW(None, "runas", sys.executable, params, os.path.dirname(os.path.abspath(script_path)), 1)
-    return rc <= 32
+    return (rc or 0) <= 32
 
 
 def get_system_processes_snapshot():

@@ -1,7 +1,11 @@
 @echo off
-net session >nul 2>&1
-if %errorlevel% neq 0 (
-    powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath 'pythonw.exe' -ArgumentList '-B', '\"%~dp0app\auditor_gui.py\"' -Verb RunAs"
-    exit /b
+setlocal
+set "PYW="
+for /f "delims=" %%I in ('where pythonw.exe 2^>nul') do if not defined PYW set "PYW=%%I"
+if not defined PYW for /f "delims=" %%I in ('where python.exe 2^>nul') do if not defined PYW set "PYW=%%I"
+if not defined PYW (
+    echo [ERROR] No se encontro Python instalado en el sistema.
+    pause
+    exit /b 1
 )
-start "" pythonw.exe -B "%~dp0app\auditor_gui.py"
+start "" "%PYW%" -B "%~dp0app\auditor_gui.py"
