@@ -24,12 +24,10 @@ from win_api import (
     format_bytes,
     get_all_processes,
     get_foreground_pid,
-    get_process_cpu_times,
     get_process_exe_path,
     get_process_gpu_usage,
-    get_process_handles_summary,
-    get_process_io_bytes,
     get_process_priority,
+    get_system_processes_snapshot,
     get_tcp_connections_by_pid,
     load_deter_config,
     run_ps_capture,
@@ -203,8 +201,16 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
     def render_rows(rows, resort=False):
         if state["closing"] or not parent.winfo_exists():
             return
-        q = search_var.get().strip().lower()
-        filtered = [r for r in rows if not q or q in f"{r['proc']} {r['pid']} {r['remote']} {r['state']} {r['exe']}".lower()]
+        q = search_var.get().strip().lower().replace("_", " ").replace("-", " ")
+        toks = q.split() if q else []
+        filtered = []
+        for r in rows:
+            if not toks:
+                filtered.append(r)
+                continue
+            hay = f"{r['proc']} {r['pid']} {r['remote']} {r['state']} {r['exe']}".lower().replace("_", " ").replace("-", " ")
+            if all(t in hay for t in toks):
+                filtered.append(r)
         by_name = {r["proc"]: r for r in filtered}
         state["row_map"] = by_name
 
@@ -445,7 +451,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
         while not state["closing"]:
             try:
                 now = time.monotonic()
-                procs = get_all_processes()
+                procs, pid_stats = get_system_processes_snapshot()
                 fg_pid = get_foreground_pid()
                 thr = cfg.get("probalance_threshold", 65)
                 tcp_map = get_tcp_connections_by_pid()
@@ -463,36 +469,43 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                         if rmeta.get("affinity"):
                             set_process_affinity(pid, rmeta["affinity"])
 
-                # 2. CPU %, Red TCP pura (iphlpapi EStats), Disco E/S (sin red) y ProBalance
+                # 2. CPU %, Handles, RAM privada, Red TCP/UDP (ETW), Disco E/S (sin red) y ProBalance
                 new_pct, new_tx, new_rx, new_disk = {}, {}, {}, {}
+                h_by_proc, ram_by_proc = {}, {}
+                tot_p, tot_h, tot_r = 0, 0, 0.0
                 alive_pids = set()
                 for pname, pids in procs.items():
-                    p_sum, tx_sum, rx_sum, io_sum = 0.0, 0, 0, 0
+                    tot_p += len(pids)
+                    p_sum, tx_sum, rx_sum, io_sum, h_sum, ram_sum = 0.0, 0, 0, 0, 0, 0.0
                     for pid in pids:
                         alive_pids.add(pid)
                         net_b = pid_net.get(pid)
                         if net_b:
                             tx_sum += net_b[0]
                             rx_sum += net_b[1]
-                        if pid in (0, my_pid):
-                            continue
-                        ct = get_process_cpu_times(pid)
-                        if ct is not None:
-                            prev = state["prev_cpu"].get(pid)
-                            state["prev_cpu"][pid] = (ct, now)
-                            if prev and (now - prev[1]) > 0.2:
-                                pct = ((ct - prev[0]) / ((now - prev[1]) * cpu_count)) * 100.0
-                                p_sum += max(0.0, min(100.0, pct))
-                                if cfg.get("probalance_on") and pname not in PROTECTED_PROCS and pname not in cfg.get("cpu_rules", {}):
-                                    if pct >= thr and pid != fg_pid and pid not in state["pb_restrained"]:
-                                        if set_process_priority(pid, "BelowNormal"):
-                                            state["pb_restrained"][pid] = pname
-                                    elif pct < thr * 0.5 and pid in state["pb_restrained"]:
-                                        set_process_priority(pid, "Normal")
-                                        state["pb_restrained"].pop(pid, None)
-                        io_b = get_process_io_bytes(pid)
-                        if io_b is not None:
-                            io_sum += io_b[0] + io_b[1]
+                        st_info = pid_stats.get(pid)
+                        if st_info is not None:
+                            h_c, ram_c, ct, io_c = st_info
+                            h_sum += h_c
+                            ram_sum += ram_c
+                            io_sum += io_c
+                            if pid not in (0, my_pid):
+                                prev = state["prev_cpu"].get(pid)
+                                state["prev_cpu"][pid] = (ct, now)
+                                if prev and (now - prev[1]) > 0.2:
+                                    pct = ((ct - prev[0]) / ((now - prev[1]) * cpu_count)) * 100.0
+                                    p_sum += max(0.0, min(100.0, pct))
+                                    if cfg.get("probalance_on") and pname not in PROTECTED_PROCS and pname not in cfg.get("cpu_rules", {}):
+                                        if pct >= thr and pid != fg_pid and pid not in state["pb_restrained"]:
+                                            if set_process_priority(pid, "BelowNormal"):
+                                                state["pb_restrained"][pid] = pname
+                                        elif pct < thr * 0.5 and pid in state["pb_restrained"]:
+                                            set_process_priority(pid, "Normal")
+                                            state["pb_restrained"].pop(pid, None)
+                    tot_h += h_sum
+                    tot_r += ram_sum
+                    h_by_proc[pname] = h_sum
+                    ram_by_proc[pname] = round(ram_sum, 1)
                     new_pct[pname] = round(min(100.0, p_sum), 1)
                     new_tx[pname] = tx_sum
                     new_rx[pname] = rx_sum
@@ -507,11 +520,14 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
 
                 # 3. Combinar datos para la tabla cuando está visible y sin pausa
                 if is_tab_active() and not state["paused"] and not state["closing"]:
-                    tot_p, tot_h, tot_r, h_rows = get_process_handles_summary(procs=procs)
                     gpu_map = state["gpu_by_pid"]
                     built = []
-                    for pname, cnt, h_cnt, ram_mb in h_rows:
-                        pids = procs.get(pname, [])
+                    for pname, pids in procs.items():
+                        if pname == "system idle process":
+                            continue
+                        cnt = len(pids)
+                        h_cnt = h_by_proc.get(pname, 0)
+                        ram_mb = ram_by_proc.get(pname, 0.0)
                         main_pid = pids[0] if pids else 0
                         # Preferir el PID que tenga conexión TCP activa
                         remote, net_st = "-", "-"

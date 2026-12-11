@@ -16,9 +16,9 @@ from ctypes import wintypes
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
-psapi = ctypes.WinDLL("psapi", use_last_error=True)
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
+ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
 
 advapi32.OpenSCManagerW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
 advapi32.OpenSCManagerW.restype = wintypes.HANDLE
@@ -41,8 +41,6 @@ kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes
 kernel32.GetExitCodeProcess.restype = wintypes.BOOL
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
-kernel32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-kernel32.GetProcessHandleCount.restype = wintypes.BOOL
 kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
 kernel32.TerminateProcess.restype = wintypes.BOOL
 kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
@@ -79,10 +77,35 @@ def get_process_exe_path(pid):
         kernel32.CloseHandle(hp)
 
 
-class _ProcessMemoryCounters(ctypes.Structure):
+class _UnicodeString(ctypes.Structure):
     _fields_ = [
-        ("cb", wintypes.DWORD),
-        ("PageFaultCount", wintypes.DWORD),
+        ("Length", wintypes.USHORT),
+        ("MaximumLength", wintypes.USHORT),
+        ("Buffer", wintypes.LPWSTR),
+    ]
+
+
+class _SystemProcessInfo(ctypes.Structure):
+    _fields_ = [
+        ("NextEntryOffset", wintypes.ULONG),
+        ("NumberOfThreads", wintypes.ULONG),
+        ("WorkingSetPrivateSize", ctypes.c_longlong),
+        ("HardFaultCount", wintypes.ULONG),
+        ("NumberOfThreadsHighWatermark", wintypes.ULONG),
+        ("CycleTime", ctypes.c_ulonglong),
+        ("CreateTime", ctypes.c_longlong),
+        ("UserTime", ctypes.c_longlong),
+        ("KernelTime", ctypes.c_longlong),
+        ("ImageName", _UnicodeString),
+        ("BasePriority", wintypes.LONG),
+        ("UniqueProcessId", ctypes.c_void_p),
+        ("InheritedFromUniqueProcessId", ctypes.c_void_p),
+        ("HandleCount", wintypes.ULONG),
+        ("SessionId", wintypes.ULONG),
+        ("UniqueProcessKey", ctypes.c_size_t),
+        ("PeakVirtualSize", ctypes.c_size_t),
+        ("VirtualSize", ctypes.c_size_t),
+        ("PageFaultCount", wintypes.ULONG),
         ("PeakWorkingSetSize", ctypes.c_size_t),
         ("WorkingSetSize", ctypes.c_size_t),
         ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
@@ -91,12 +114,14 @@ class _ProcessMemoryCounters(ctypes.Structure):
         ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
         ("PagefileUsage", ctypes.c_size_t),
         ("PeakPagefileUsage", ctypes.c_size_t),
-        ("PrivateUsage", ctypes.c_size_t),
+        ("PrivatePageCount", ctypes.c_size_t),
+        ("ReadOperationCount", ctypes.c_longlong),
+        ("WriteOperationCount", ctypes.c_longlong),
+        ("OtherOperationCount", ctypes.c_longlong),
+        ("ReadTransferCount", ctypes.c_longlong),
+        ("WriteTransferCount", ctypes.c_longlong),
+        ("OtherTransferCount", ctypes.c_longlong),
     ]
-
-
-psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessMemoryCounters), wintypes.DWORD]
-psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
 
 
 def is_admin():
@@ -106,42 +131,43 @@ def is_admin():
         return False
 
 
-def get_process_handles_summary(procs=None):
-    """Devuelve (total_procs, total_handles, total_ram_mb, [(name, count, handles, ram_mb), ...])."""
-    if procs is None:
-        procs = get_all_processes()
-    grouped = []
-    total_procs = 0
-    total_handles = 0
-    total_ram = 0.0
-    pmc = _ProcessMemoryCounters()
-    pmc.cb = ctypes.sizeof(_ProcessMemoryCounters)
-    hcount = wintypes.DWORD(0)
+def get_system_processes_snapshot():
+    """Lee 100% de los procesos del kernel (incluidos PPL/Sistema) vía NtQuerySystemInformation(5).
+    Devuelve (procs_by_name, pid_stats) donde pid_stats[pid] = (handles, ram_mb, cpu_sec, io_bytes).
+    """
+    procs = {}
+    pid_stats = {}
+    sz = wintypes.ULONG(256 * 1024)
+    buf = None
+    for _ in range(8):
+        buf = ctypes.create_string_buffer(sz.value)
+        ret = wintypes.ULONG(0)
+        st = ntdll.NtQuerySystemInformation(5, buf, sz.value, ctypes.byref(ret)) & 0xFFFFFFFF
+        if st == 0xC0000004:  # STATUS_INFO_LENGTH_MISMATCH
+            sz.value = max(ret.value + 65536, sz.value * 2)
+            continue
+        if st != 0:
+            return get_all_processes(), {}
+        break
+    else:
+        return get_all_processes(), {}
 
-    for base_low, pids in procs.items():
-        cnt = len(pids)
-        total_procs += cnt
-        h_sum = 0
-        ram_sum = 0.0
-        for pid in pids:
-            if pid == 0:
-                continue
-            hp = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-            if not hp:
-                continue
-            try:
-                if kernel32.GetProcessHandleCount(hp, ctypes.byref(hcount)):
-                    h_sum += hcount.value
-                if psapi.GetProcessMemoryInfo(hp, ctypes.byref(pmc), pmc.cb):
-                    ram_sum += (pmc.PrivateUsage or pmc.WorkingSetSize) / (1024.0 * 1024.0)
-            finally:
-                kernel32.CloseHandle(hp)
-        total_handles += h_sum
-        total_ram += ram_sum
-        grouped.append((base_low, cnt, h_sum, round(ram_sum, 1)))
-
-    grouped.sort(key=lambda x: x[2], reverse=True)
-    return total_procs, total_handles, round(total_ram, 1), grouped
+    off = 0
+    while True:
+        spi = _SystemProcessInfo.from_buffer(buf, off)
+        pid = int(spi.UniqueProcessId or 0)
+        raw_name = spi.ImageName.Buffer or ("System Idle Process" if pid == 0 else "System")
+        base = raw_name[:-4] if raw_name.lower().endswith(".exe") else raw_name
+        key = base.lower()
+        procs.setdefault(key, []).append(pid)
+        ram_bytes = spi.WorkingSetPrivateSize if spi.WorkingSetPrivateSize > 0 else spi.PrivatePageCount
+        cpu_sec = (spi.KernelTime + spi.UserTime) / 1e7
+        io_bytes = max(0, int(spi.ReadTransferCount) + int(spi.WriteTransferCount))
+        pid_stats[pid] = (int(spi.HandleCount), ram_bytes / (1024.0 * 1024.0), cpu_sec, io_bytes)
+        if not spi.NextEntryOffset:
+            break
+        off += spi.NextEntryOffset
+    return procs, pid_stats
 
 
 def run_cmd_silent(args, timeout=6):
@@ -528,14 +554,6 @@ kernel32.GetPriorityClass.argtypes = [wintypes.HANDLE]
 kernel32.GetPriorityClass.restype = wintypes.DWORD
 kernel32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
 kernel32.SetProcessAffinityMask.restype = wintypes.BOOL
-kernel32.GetProcessTimes.argtypes = [
-    wintypes.HANDLE,
-    ctypes.POINTER(wintypes.FILETIME),
-    ctypes.POINTER(wintypes.FILETIME),
-    ctypes.POINTER(wintypes.FILETIME),
-    ctypes.POINTER(wintypes.FILETIME),
-]
-kernel32.GetProcessTimes.restype = wintypes.BOOL
 user32.GetForegroundWindow.argtypes = []
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -583,37 +601,6 @@ def set_process_affinity(pid, mask):
         return False
     try:
         return bool(kernel32.SetProcessAffinityMask(hp, int(mask)))
-    finally:
-        kernel32.CloseHandle(hp)
-
-
-class _IoCounters(ctypes.Structure):
-    _fields_ = [
-        ("ReadOperationCount", ctypes.c_ulonglong),
-        ("WriteOperationCount", ctypes.c_ulonglong),
-        ("OtherOperationCount", ctypes.c_ulonglong),
-        ("ReadTransferCount", ctypes.c_ulonglong),
-        ("WriteTransferCount", ctypes.c_ulonglong),
-        ("OtherTransferCount", ctypes.c_ulonglong),
-    ]
-
-
-kernel32.GetProcessIoCounters.argtypes = [wintypes.HANDLE, ctypes.POINTER(_IoCounters)]
-kernel32.GetProcessIoCounters.restype = wintypes.BOOL
-
-
-def get_process_io_bytes(pid):
-    """Devuelve (read_bytes, write_bytes) acumulados del proceso vía Win32 GetProcessIoCounters."""
-    if not pid:
-        return None
-    hp = kernel32.OpenProcess(0x1000, False, int(pid))
-    if not hp:
-        return None
-    try:
-        io_c = _IoCounters()
-        if kernel32.GetProcessIoCounters(hp, ctypes.byref(io_c)):
-            return int(io_c.ReadTransferCount), int(io_c.WriteTransferCount)
-        return None
     finally:
         kernel32.CloseHandle(hp)
 
@@ -712,22 +699,6 @@ def get_process_gpu_usage():
         except ValueError:
             continue
     return by_pid
-
-
-def get_process_cpu_times(pid):
-    """Devuelve tiempo CPU acumulado (kernel + user) en segundos, o None si no accesible."""
-    hp = kernel32.OpenProcess(0x1000, False, int(pid))
-    if not hp:
-        return None
-    try:
-        ct, et, kt, ut = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
-        if not kernel32.GetProcessTimes(hp, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)):
-            return None
-        k_ticks = (kt.dwHighDateTime << 32) | kt.dwLowDateTime
-        u_ticks = (ut.dwHighDateTime << 32) | ut.dwLowDateTime
-        return (k_ticks + u_ticks) / 1e7
-    finally:
-        kernel32.CloseHandle(hp)
 
 
 def get_installed_win32_programs():
