@@ -31,6 +31,7 @@ from win_api import (
     get_process_priority,
     get_tcp_connections_by_pid,
     load_deter_config,
+    run_ps_capture,
     run_ps_elevated,
     save_deter_config,
     set_process_affinity,
@@ -58,6 +59,8 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
         "exe_cache": {},      # pid -> path
         "gpu_by_pid": {},     # pid -> gpu_pct
         "tcp_by_pid": {},     # pid -> (remote, state)
+        "fw_out": set(),      # proc_name lower con envío bloqueado
+        "fw_in": set(),       # proc_name lower con recepción bloqueada
         "pb_restrained": {},  # pid -> proc_name
         "sort_col": "proc",
         "sort_desc": False,
@@ -168,7 +171,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
     tv.tag_configure("rule", background="#142033", foreground=TEXT)
 
     def _row_tag(r, idx):
-        if r["high_load"]:
+        if r["fw_blocked"] or r["high_load"]:
             return "high"
         if r["pb"] or r["handles"] >= 1500:
             return "med"
@@ -268,37 +271,86 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
             on_done=lambda ok, _l: root.after(0, lambda: status_bar.finish(ok, f"{name}.exe cerrado" if ok else "No se pudo cerrar")),
         )
 
-    def firewall_selected(block=True):
+    def refresh_fw_rules():
+        raw = run_ps_capture(
+            "Get-NetFirewallRule -DisplayName 'NesasioBlock_*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty DisplayName",
+            timeout=6,
+        )
+        out_set, in_set = set(), set()
+        for ln in raw.splitlines():
+            nm = ln.strip()
+            if nm.startswith("NesasioBlock_Out_"):
+                out_set.add(nm.removeprefix("NesasioBlock_Out_").lower())
+            elif nm.startswith("NesasioBlock_In_"):
+                in_set.add(nm.removeprefix("NesasioBlock_In_").lower())
+            elif nm.startswith("NesasioBlock_"):
+                out_set.add(nm.removeprefix("NesasioBlock_").lower())
+        state["fw_out"] = out_set
+        state["fw_in"] = in_set
+
+    def firewall_toggle(direction, block=True):
         sel = tv.selection()
         if not sel or sel[0] not in state["row_map"]:
             return
         r = state["row_map"][sel[0]]
         pname, exe = r["proc"], r["exe"]
-        rule = f"NesasioBlock_{pname}"
-        if block:
-            if not exe or exe == "-" or not os.path.exists(exe):
-                messagebox.showwarning("Ruta no disponible", f"No se pudo obtener la ruta ejecutable de '{pname}' (ejecuta Nesasio como Administrador).")
-                return
+        if direction == "both":
             ps = (
-                f"Remove-NetFirewallRule -DisplayName '{rule}' -ErrorAction SilentlyContinue; "
-                f"New-NetFirewallRule -DisplayName '{rule}' -Direction Outbound -Program '{exe.replace(chr(39), chr(39)*2)}' -Action Block -Profile Any | Out-Null; "
-                f"Write-Output '[OK] Salida bloqueada en Firewall: {pname}'"
+                f"Remove-NetFirewallRule -DisplayName 'NesasioBlock_Out_{pname}' -ErrorAction SilentlyContinue; "
+                f"Remove-NetFirewallRule -DisplayName 'NesasioBlock_In_{pname}' -ErrorAction SilentlyContinue; "
+                f"Remove-NetFirewallRule -DisplayName 'NesasioBlock_{pname}' -ErrorAction SilentlyContinue; "
+                f"Write-Output '[OK] Bloqueos Firewall eliminados para: {pname}'"
             )
-            title = f"Bloqueando {pname} en Firewall"
+            title = f"Restaurando red completa para {pname}"
         else:
-            ps = f"Remove-NetFirewallRule -DisplayName '{rule}' -ErrorAction SilentlyContinue; Write-Output '[OK] Desbloqueado en Firewall: {pname}'"
-            title = f"Desbloqueando {pname} en Firewall"
+            is_out = direction == "out"
+            rule = f"NesasioBlock_{'Out' if is_out else 'In'}_{pname}"
+            fw_dir = "Outbound" if is_out else "Inbound"
+            verb_es = "enviar datos" if is_out else "recibir datos"
+            if block:
+                if not exe or exe == "-" or not os.path.exists(exe):
+                    messagebox.showwarning("Ruta no disponible", f"No se pudo obtener la ruta ejecutable de '{pname}' (ejecuta Nesasio como Administrador).")
+                    return
+                ps = (
+                    f"Remove-NetFirewallRule -DisplayName '{rule}' -ErrorAction SilentlyContinue; "
+                    f"New-NetFirewallRule -DisplayName '{rule}' -Direction {fw_dir} -Program '{exe.replace(chr(39), chr(39)*2)}' -Action Block -Profile Any | Out-Null; "
+                    f"Write-Output '[OK] Prohibido {verb_es}: {pname}'"
+                )
+                title = f"Prohibiendo {verb_es} a {pname}"
+            else:
+                legacy = f"Remove-NetFirewallRule -DisplayName 'NesasioBlock_{pname}' -ErrorAction SilentlyContinue; " if is_out else ""
+                ps = (
+                    f"{legacy}Remove-NetFirewallRule -DisplayName '{rule}' -ErrorAction SilentlyContinue; "
+                    f"Write-Output '[OK] Permitido {verb_es}: {pname}'"
+                )
+                title = f"Permitiendo {verb_es} a {pname}"
         status_bar.start(title)
-        run_ps_elevated(ps, visible=False, cwd=base_dir, on_done=lambda ok, _l: root.after(0, lambda: status_bar.finish(ok, title + (" · OK" if ok else " · Error"))))
+
+        def _after(ok, _l):
+            refresh_fw_rules()
+            root.after(0, lambda: status_bar.finish(ok, title + (" · OK" if ok else " · Error")))
+
+        run_ps_elevated(ps, visible=False, cwd=base_dir, on_done=_after)
 
     def on_right_click(ev):
         rid = tv.identify_row(ev.y)
         if not rid:
             return
         tv.selection_set(rid)
+        pl = rid.lower()
+        out_blk = pl in state["fw_out"]
+        in_blk = pl in state["fw_in"]
         m = tk.Menu(root, tearoff=0, bg=SURFACE, fg=TEXT, activebackground=ACCENT, activeforeground="#FFFFFF")
-        m.add_command(label="Bloquear salida en Firewall", command=lambda: firewall_selected(True))
-        m.add_command(label="Desbloquear Firewall", command=lambda: firewall_selected(False))
+        if out_blk:
+            m.add_command(label="Permitir enviar datos (Quitar bloqueo)", command=lambda: firewall_toggle("out", False))
+        else:
+            m.add_command(label="Prohibir enviar datos (Firewall)", command=lambda: firewall_toggle("out", True))
+        if in_blk:
+            m.add_command(label="Permitir recibir datos (Quitar bloqueo)", command=lambda: firewall_toggle("in", False))
+        else:
+            m.add_command(label="Prohibir recibir datos (Firewall)", command=lambda: firewall_toggle("in", True))
+        if out_blk or in_blk:
+            m.add_command(label="Quitar todos los bloqueos Firewall", command=lambda: firewall_toggle("both", False))
         m.add_separator()
         m.add_command(label="Cerrar proceso", command=kill_selected)
         try:
@@ -367,11 +419,12 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
     make_btn(bar, "Quitar regla", remove_cpu_rule, "neutral", 8, 4, 9).pack(side="left")
     make_btn(bar, "Cerrar proceso", kill_selected, "danger", 10, 4, 9).pack(side="right")
 
-    # --- Hilo secundario (3s): GPU % y conexiones TCP activas ---
+    # --- Hilo secundario (3s): GPU %, reglas Firewall y conexiones TCP activas ---
     def aux_loop():
         while not state["closing"]:
             if is_tab_active() and not state["paused"]:
                 state["tcp_by_pid"] = get_tcp_connections_by_pid()
+                refresh_fw_rules()
                 state["gpu_by_pid"] = get_process_gpu_usage()
             for _ in range(30):
                 if state["closing"]:
@@ -460,7 +513,15 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                         rmeta = cfg.get("cpu_rules", {}).get(pname)
                         pb_on = any(pid in state["pb_restrained"] for pid in pids)
                         is_prot = pname in PROTECTED_PROCS
-                        if pb_on:
+                        pl = pname.lower()
+                        fw_o, fw_i = pl in state["fw_out"], pl in state["fw_in"]
+                        if fw_o and fw_i:
+                            st_show = "BLOQ (Env+Rec)"
+                        elif fw_o:
+                            st_show = "BLOQ (Envío)"
+                        elif fw_i:
+                            st_show = "BLOQ (Recibir)"
+                        elif pb_on:
                             st_show = "ProBalance"
                         elif net_st != "-":
                             st_show = net_st
@@ -485,6 +546,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                             "pb": pb_on,
                             "has_rule": bool(rmeta),
                             "is_prot": is_prot,
+                            "fw_blocked": fw_o or fw_i,
                             "high_load": (h_cnt >= 2000 or cpu_v >= 50.0 or gpu_v >= 50.0) and not is_prot,
                         })
                     state["last_rows"] = built
