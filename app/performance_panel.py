@@ -10,9 +10,7 @@ from panels import (
     BG,
     BORDER,
     DIM,
-    ELEVATED,
     MUTED,
-    OK,
     SURFACE,
     TEXT,
     WARN,
@@ -23,7 +21,6 @@ from win_api import (
     PRIORITY_CLASSES,
     format_bytes,
     get_all_processes,
-    get_foreground_pid,
     get_process_exe_path,
     get_process_gpu_usage,
     get_process_priority,
@@ -52,8 +49,8 @@ def _is_protected_name(name):
     return low in PROTECTED_PROCS or low.startswith("svchost [")
 
 
-def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab_active):
-    """Pestaña unificada Rendimiento: Nombre, Envío, Recepción, Instancias, PID, Handles, CPU, GPU, RAM, Destino, Estado y Ruta."""
+def build_performance_tab(parent, root, base_dir, status_bar, is_tab_active):
+    """Pestaña unificada Rendimiento: Red TCP/UDP, Disco E/S, Instancias, PID, Handles, CPU, GPU, RAM, Destino, Estado y Ruta."""
     cfg = load_deter_config(base_dir)
     cpu_count = max(1, os.cpu_count() or 4)
     my_pid = os.getpid()
@@ -69,7 +66,6 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
         "tcp_by_pid": {},     # pid -> (remote, state)
         "fw_out": set(),      # proc_name lower con envío bloqueado
         "fw_in": set(),       # proc_name lower con recepción bloqueada
-        "pb_restrained": {},  # pid -> proc_name
         "sort_col": "proc",
         "sort_desc": False,
         "initialized": False,
@@ -77,61 +73,23 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
         "row_map": {},
     }
 
-    # --- Barra superior: ProBalance + Umbral + Buscar + Totales ---
-    top = tk.Frame(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
-    top.pack(fill="x", padx=12, pady=(10, 8))
+    # --- Barra superior única: Pausar, Reiniciar Explorer, Prioridad/Afinidad, Buscar y Cerrar ---
+    bar = tk.Frame(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=8)
+    bar.pack(fill="x", padx=12, pady=(8, 8))
 
-    def toggle_probalance():
-        cfg["probalance_on"] = not cfg["probalance_on"]
-        save_deter_config(base_dir, cfg)
-        btn_pb.config(
-            text="ProBalance: ON" if cfg["probalance_on"] else "ProBalance: OFF",
-            bg="#132620" if cfg["probalance_on"] else ELEVATED,
-            fg=OK if cfg["probalance_on"] else TEXT,
-        )
-        append_log("ProBalance", "Activado" if cfg["probalance_on"] else "Desactivado")
-
-    btn_pb = make_btn(top, "ProBalance: ON" if cfg["probalance_on"] else "ProBalance: OFF", toggle_probalance, "neutral", 10, 4, 9)
-    if cfg["probalance_on"]:
-        btn_pb.config(bg="#132620", fg=OK)
-    btn_pb.pack(side="left", padx=(0, 10))
-
-    tk.Label(top, text="Umbral CPU (%)", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
-    pb_thr_var = tk.StringVar(value=str(cfg.get("probalance_threshold", 65)))
-
-    def on_thr_change(*_):
-        try:
-            val = max(25, min(95, int(pb_thr_var.get().strip())))
-            cfg["probalance_threshold"] = val
-            save_deter_config(base_dir, cfg)
-        except ValueError:
-            pass
-
-    pb_thr_var.trace_add("write", on_thr_change)
-    tk.Spinbox(
-        top, from_=25, to=95, textvariable=pb_thr_var, width=4, justify="center",
-        bg=BG, fg=TEXT, insertbackground=TEXT, buttonbackground=ELEVATED,
-        relief="flat", font=("Consolas", 9), highlightbackground=BORDER, highlightthickness=1,
-    ).pack(side="left", padx=(0, 12))
-
-    tk.Label(top, text="Buscar", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
     search_var = tk.StringVar()
-    tk.Entry(
-        top, textvariable=search_var, bg=BG, fg=TEXT, insertbackground=TEXT,
-        relief="flat", width=18, font=("Segoe UI", 9), highlightbackground=BORDER, highlightthickness=1,
-    ).pack(side="left", ipady=3)
+    prio_var = tk.StringVar(value="Normal")
+    aff_presets = {
+        "Todos los núcleos": (1 << cpu_count) - 1,
+        "Primera mitad": (1 << max(1, cpu_count // 2)) - 1,
+        "Segunda mitad": ((1 << cpu_count) - 1) ^ ((1 << max(1, cpu_count // 2)) - 1) or 1,
+        "Núcleos pares": sum(1 << i for i in range(0, cpu_count, 2)),
+    }
+    aff_var = tk.StringVar(value="Todos los núcleos")
 
-    lbl_tot = tk.Label(top, text=f"Midiendo... · {cpu_count} hilos", bg=ELEVATED, fg=TEXT, font=("Consolas", 9), padx=10, pady=3)
-    lbl_tot.pack(side="right")
-    if not etw_ok:
-        tk.Label(
-            top, text="Red TCP/UDP: requiere Administrador", bg="#241D12", fg=WARN,
-            font=("Segoe UI", 8, "bold"), padx=8, pady=3,
-        ).pack(side="right", padx=(0, 8))
-
-    # --- Tabla unificada (con scroll vertical y horizontal) ---
+    # --- Tabla unificada (ocupa todo el resto de la ventana) ---
     wrap = tk.Frame(parent, bg=BG, highlightbackground=BORDER, highlightthickness=1)
-    wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+    wrap.pack(fill="both", expand=True, padx=12, pady=(0, 10))
     cols = ("proc", "tx", "rx", "disk", "cnt", "pid", "handles", "cpu", "gpu", "ram", "remote", "state", "exe")
     tv = ttk.Treeview(wrap, columns=cols, show="headings", style="Dark.Treeview")
 
@@ -187,7 +145,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
     def _row_tag(r, idx):
         if r["fw_blocked"] or r["high_load"]:
             return "high"
-        if r["pb"] or r["handles"] >= 1500:
+        if r["handles"] >= 1500:
             return "med"
         if r["has_rule"]:
             return "rule"
@@ -383,25 +341,13 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
 
     tv.bind("<Button-3>", on_right_click)
 
-    # --- Barra inferior: Control de procesos + Prioridad/Afinidad ---
-    bar = tk.Frame(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=8)
-    bar.pack(fill="x", padx=12, pady=(0, 8))
-
+    # --- Poblar la barra superior con los controles de proceso + búsqueda ---
     btn_pause = make_btn(bar, "Pausar", toggle_pause, "neutral", 8, 4, 9)
     btn_pause.pack(side="left", padx=(0, 4))
     make_btn(bar, "Reiniciar Explorer", restart_explorer, "neutral", 8, 4, 9).pack(side="left", padx=(0, 6))
     tk.Frame(bar, bg=BORDER, width=1).pack(side="left", fill="y", padx=4, pady=2)
 
-    prio_var = tk.StringVar(value="Normal")
     ttk.Combobox(bar, textvariable=prio_var, state="readonly", width=11, style="Dark.TCombobox", values=list(PRIORITY_CLASSES.keys())).pack(side="left", padx=(4, 6))
-
-    aff_presets = {
-        "Todos los núcleos": (1 << cpu_count) - 1,
-        "Primera mitad": (1 << max(1, cpu_count // 2)) - 1,
-        "Segunda mitad": ((1 << cpu_count) - 1) ^ ((1 << max(1, cpu_count // 2)) - 1) or 1,
-        "Núcleos pares": sum(1 << i for i in range(0, cpu_count, 2)),
-    }
-    aff_var = tk.StringVar(value="Todos los núcleos")
     ttk.Combobox(bar, textvariable=aff_var, state="readonly", width=16, style="Dark.TCombobox", values=list(aff_presets.keys())).pack(side="left", padx=(0, 6))
 
     def apply_cpu_rule(save_persistent):
@@ -439,8 +385,19 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
 
     make_btn(bar, "Aplicar", lambda: apply_cpu_rule(False), "neutral", 8, 4, 9).pack(side="left", padx=(0, 4))
     make_btn(bar, "Guardar regla", lambda: apply_cpu_rule(True), "primary", 10, 4, 9).pack(side="left", padx=(0, 4))
-    make_btn(bar, "Quitar regla", remove_cpu_rule, "neutral", 8, 4, 9).pack(side="left")
+    make_btn(bar, "Quitar regla", remove_cpu_rule, "neutral", 8, 4, 9).pack(side="left", padx=(0, 8))
+    tk.Frame(bar, bg=BORDER, width=1).pack(side="left", fill="y", padx=4, pady=2)
+    tk.Label(bar, text="Buscar", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(6, 6))
+    tk.Entry(
+        bar, textvariable=search_var, bg=BG, fg=TEXT, insertbackground=TEXT,
+        relief="flat", width=18, font=("Segoe UI", 9), highlightbackground=BORDER, highlightthickness=1,
+    ).pack(side="left", ipady=3)
     make_btn(bar, "Cerrar proceso", kill_selected, "danger", 10, 4, 9).pack(side="right")
+    if not etw_ok:
+        tk.Label(
+            bar, text="Red TCP/UDP: requiere Admin", bg="#241D12", fg=WARN,
+            font=("Segoe UI", 8, "bold"), padx=8, pady=3,
+        ).pack(side="right", padx=(0, 8))
 
     # --- Hilo secundario (3s): GPU % y reglas Firewall ---
     def aux_loop():
@@ -470,8 +427,6 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                             procs[lbl] = [spid]
                     else:
                         procs[pname] = pids
-                fg_pid = get_foreground_pid()
-                thr = cfg.get("probalance_threshold", 65)
                 tcp_map = get_tcp_connections_by_pid()
                 pid_net, etw_remotes = etw_mon.snapshot()
                 for ep_pid, ep_val in etw_remotes.items():
@@ -487,13 +442,11 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                         if rmeta.get("affinity"):
                             set_process_affinity(pid, rmeta["affinity"])
 
-                # 2. CPU %, Handles, RAM privada, Red TCP/UDP (ETW), Disco E/S (sin red) y ProBalance
+                # 2. CPU %, Handles, RAM privada, Red TCP/UDP (ETW) y Disco E/S (sin red)
                 new_pct, new_tx, new_rx, new_disk = {}, {}, {}, {}
                 h_by_proc, ram_by_proc = {}, {}
-                tot_p, tot_h, tot_r = 0, 0, 0.0
                 alive_pids = set()
                 for pname, pids in procs.items():
-                    tot_p += len(pids)
                     p_sum, tx_sum, rx_sum, io_sum, h_sum, ram_sum = 0.0, 0, 0, 0, 0, 0.0
                     for pid in pids:
                         alive_pids.add(pid)
@@ -513,15 +466,6 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                                 if prev and (now - prev[1]) > 0.2:
                                     pct = ((ct - prev[0]) / ((now - prev[1]) * cpu_count)) * 100.0
                                     p_sum += max(0.0, min(100.0, pct))
-                                    if cfg.get("probalance_on") and not _is_protected_name(pname) and pname not in cfg.get("cpu_rules", {}):
-                                        if pct >= thr and pid != fg_pid and pid not in state["pb_restrained"]:
-                                            if set_process_priority(pid, "BelowNormal"):
-                                                state["pb_restrained"][pid] = pname
-                                        elif pct < thr * 0.5 and pid in state["pb_restrained"]:
-                                            set_process_priority(pid, "Normal")
-                                            state["pb_restrained"].pop(pid, None)
-                    tot_h += h_sum
-                    tot_r += ram_sum
                     h_by_proc[pname] = h_sum
                     ram_by_proc[pname] = round(ram_sum, 1)
                     new_pct[pname] = round(min(100.0, p_sum), 1)
@@ -534,7 +478,6 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                     if dead not in alive_pids:
                         state["prev_cpu"].pop(dead, None)
                         state["exe_cache"].pop(dead, None)
-                        state["pb_restrained"].pop(dead, None)
 
                 # 3. Combinar datos para la tabla cuando está visible y sin pausa
                 if is_tab_active() and not state["paused"] and not state["closing"]:
@@ -571,7 +514,6 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                         cpu_v = new_pct.get(pname, 0.0)
                         gpu_v = round(min(100.0, sum(gpu_map.get(pid, 0.0) for pid in pids)), 1)
                         rmeta = cfg.get("cpu_rules", {}).get(pname)
-                        pb_on = any(pid in state["pb_restrained"] for pid in pids)
                         is_prot = _is_protected_name(pname)
                         pl = pname.lower()
                         fw_o, fw_i = pl in state["fw_out"], pl in state["fw_in"]
@@ -581,8 +523,6 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                             st_show = "BLOQ (Envío)"
                         elif fw_i:
                             st_show = "BLOQ (Recibir)"
-                        elif pb_on:
-                            st_show = "ProBalance"
                         elif net_st != "-":
                             st_show = net_st
                         elif rmeta:
@@ -604,15 +544,13 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                             "remote": remote,
                             "state": st_show,
                             "exe": exe_path,
-                            "pb": pb_on,
                             "has_rule": bool(rmeta),
                             "is_prot": is_prot,
                             "fw_blocked": fw_o or fw_i,
                             "high_load": (h_cnt >= 2000 or cpu_v >= 50.0 or gpu_v >= 50.0) and not is_prot,
                         })
                     state["last_rows"] = built
-                    summary = f"{tot_p} procesos · {tot_h:,} handles · {tot_r:.0f} MB · {len(tcp_map)} TCP"
-                    root.after(0, lambda b=built, s=summary: (render_rows(b), lbl_tot.config(text=s)))
+                    root.after(0, lambda b=built: render_rows(b))
             except OSError:
                 pass
             for _ in range(20):

@@ -110,80 +110,20 @@ def apply_window_icon(win, base_dir):
         pass
 
 
-class GlobalStatusBar(tk.Frame):
-    """Barra de estado global unica (28px, borde superior 1px, linea de actividad 2px)."""
+class GlobalStatusBar:
+    """Stub silencioso de estado (barra inferior eliminada por diseño minimalista)."""
 
-    _SPINNER = ("|", "/", "-", "\\")
+    def set_idle(self, _text):
+        pass
 
-    def __init__(self, parent, on_open_log):
-        super().__init__(parent, bg=SURFACE)
-        self._running = False
-        self._t0 = 0.0
-        self._step = 0
-        self._base_msg = "Auditando servicios cada 1s"
+    def start(self, _msg):
+        pass
 
-        # Divisor superior 1px + linea fina de actividad 2px
-        tk.Frame(self, bg=BORDER, height=1).pack(fill="x")
-        self._line = tk.Canvas(self, bg=SURFACE, height=2, highlightthickness=0, bd=0)
-        self._line.pack(fill="x")
-        self._bar_rect = self._line.create_rectangle(0, 0, 0, 2, fill=ACCENT, outline="")
+    def update_detail(self, _line):
+        pass
 
-        bar = tk.Frame(self, bg=SURFACE, height=28, padx=12)
-        bar.pack(fill="x")
-        bar.pack_propagate(False)
-
-        self.lbl_spin = tk.Label(bar, text="·", bg=SURFACE, fg=OK, font=("Consolas", 9, "bold"), width=2)
-        self.lbl_spin.pack(side="left")
-        self.lbl_msg = tk.Label(bar, text=self._base_msg, bg=SURFACE, fg=MUTED, font=("Segoe UI", 9), anchor="w")
-        self.lbl_msg.pack(side="left", fill="x", expand=True)
-
-        make_btn(bar, "Ver log", on_open_log, "neutral", padx=8, pady=2, font_size=8).pack(side="right", padx=(8, 0))
-        self.lbl_health = tk.Label(bar, text="", bg=SURFACE, fg=DIM, font=("Consolas", 8))
-        self.lbl_health.pack(side="right")
-
-    def set_idle(self, text):
-        if not self._running and self.winfo_exists():
-            self.lbl_spin.config(text="·", fg=OK)
-            self.lbl_msg.config(text=text, fg=MUTED)
-
-    def start(self, msg):
-        self._running = True
-        self._t0 = time.monotonic()
-        self._step = 0
-        self._base_msg = msg
-        if self.winfo_exists():
-            self.lbl_msg.config(text=f"{msg}  00:00", fg=TEXT)
-            self._tick()
-
-    def update_detail(self, line):
-        if not self._running or not self.winfo_exists():
-            return
-        elapsed = int(time.monotonic() - self._t0)
-        t_str = f"{elapsed // 60:02d}:{elapsed % 60:02d}"
-        self.lbl_msg.config(text=f"{self._base_msg} · {line[:70]}  {t_str}", fg=TEXT)
-
-    def finish(self, ok, msg):
-        self._running = False
-        if not self.winfo_exists():
-            return
-        self._line.coords(self._bar_rect, 0, 0, 0, 2)
-        elapsed = int(time.monotonic() - self._t0) if self._t0 else 0
-        t_str = f"{elapsed // 60:02d}:{elapsed % 60:02d}"
-        self.lbl_spin.config(text="·", fg=OK if ok else DANGER)
-        self.lbl_msg.config(text=f"{msg} ({t_str})" if elapsed else msg, fg=OK if ok else WARN)
-
-    def _tick(self):
-        if not self._running or not self.winfo_exists():
-            return
-        w = max(self._line.winfo_width(), 200)
-        seg = max(w // 5, 80)
-        pos = (self._step * 36) % (w + seg) - seg
-        self._line.coords(self._bar_rect, pos, 0, pos + seg, 2)
-        self.lbl_spin.config(text=self._SPINNER[self._step % 4], fg=ACCENT)
-        elapsed = int(time.monotonic() - self._t0)
-        self.lbl_msg.config(text=f"{self._base_msg}  {elapsed // 60:02d}:{elapsed % 60:02d}")
-        self._step += 1
-        self.after(120, self._tick)
+    def finish(self, _ok, _msg):
+        pass
 
 
 def _make_scrollable(parent):

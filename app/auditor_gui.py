@@ -209,7 +209,6 @@ class AuditorApp:
         self._load_items_from_script()
         self._append_log("Inicio", f"Auditor iniciado con {len(self.items)} elementos vigilados.")
         self._populate_tree()
-        self._update_health_hint()
 
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         threading.Thread(target=self._scan_loop, daemon=True).start()
@@ -301,8 +300,8 @@ class AuditorApp:
         self._tab_btns = {}
         self._tab_lines = {}
         for tid, title in [
-            ("audit", "Auditoría"),
             ("perf", "Rendimiento"),
+            ("audit", "Auditoría"),
             ("tweaks", "Tweaks"),
             ("apps", "Apps"),
         ]:
@@ -325,24 +324,23 @@ class AuditorApp:
         body = tk.Frame(self.root, bg=BG)
         body.pack(fill="both", expand=True)
 
-        # 4. Barra de estado global única (anclada abajo)
-        self.status_bar = GlobalStatusBar(self.root, self._show_last_log)
-        self.status_bar.pack(side="bottom", fill="x")
+        # 4. Estado silencioso (sin barra inferior redundante)
+        self.status_bar = GlobalStatusBar()
 
         self._tab_frames = {
-            "audit": tk.Frame(body, bg=BG),
             "perf": tk.Frame(body, bg=BG),
+            "audit": tk.Frame(body, bg=BG),
             "tweaks": tk.Frame(body, bg=BG),
             "apps": tk.Frame(body, bg=BG),
         }
 
         self._build_audit_tab(self._tab_frames["audit"])
-        self._perf_shutdown = build_performance_tab(self._tab_frames["perf"], self.root, self.base_dir, self.status_bar, self._append_log, lambda: self._active_tab == "perf")
+        self._perf_shutdown = build_performance_tab(self._tab_frames["perf"], self.root, self.base_dir, self.status_bar, lambda: self._active_tab == "perf")
         build_tweaks_tab(self._tab_frames["tweaks"], self.root, self.base_dir, self.status_bar, self._append_log)
         self._apps_scan = build_apps_tab(self._tab_frames["apps"], self.root, self.base_dir, self.status_bar)
         self._apps_loaded = False
 
-        self._switch_tab("audit")
+        self._switch_tab("perf")
 
     def _switch_tab(self, tid):
         self._active_tab = tid
@@ -690,26 +688,6 @@ class AuditorApp:
         clean = (body or "").strip() or "(Sin salida adicional de PowerShell)"
         self._log_entries.append(f"[{ts}] === {title} ===\n{clean}\n")
 
-    def _show_last_log(self):
-        win = tk.Toplevel(self.root)
-        win.title("Registro de actividad — Auditor Deter")
-        win.geometry("780x450")
-        win.configure(bg=BG)
-        wrap = tk.Frame(win, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
-        wrap.pack(fill="both", expand=True, padx=12, pady=(12, 8))
-        txt = tk.Text(wrap, bg=BG, fg=TEXT, font=("Consolas", 9), relief="flat", wrap="word", padx=10, pady=10)
-        vsb = ttk.Scrollbar(wrap, orient="vertical", command=txt.yview, style="Dark.Vertical.TScrollbar")
-        txt.configure(yscrollcommand=vsb.set)
-        txt.pack(side="left", fill="both", expand=True)
-        vsb.pack(side="right", fill="y")
-        full_text = "\n".join(self._log_entries) if self._log_entries else "Sin actividad registrada todavía."
-        txt.insert("1.0", full_text)
-        txt.see("end")
-        txt.config(state="disabled")
-        bot = tk.Frame(win, bg=BG)
-        bot.pack(fill="x", padx=12, pady=(0, 12))
-        _btn(bot, "Copiar log", lambda: (self.root.clipboard_clear(), self.root.clipboard_append(full_text)), "neutral", 10, 5, 9).pack(side="right")
-
     def _exec_action(self, label, ps_code, on_extra_done=None):
         self.status_bar.start(label)
 
@@ -723,7 +701,6 @@ class AuditorApp:
                 if self.is_closing:
                     return
                 self._force_scan_now()
-                self._update_health_hint()
                 if on_extra_done:
                     on_extra_done()
                 if ok:
@@ -777,11 +754,6 @@ class AuditorApp:
             down = crit + opt
             return "Críticos inactivos", f"({', '.join(down[:3])})", DANGER
         return "Modo ahorro", f"(Inactivos: {', '.join(opt)})", WARN
-
-    def _update_health_hint(self):
-        ci_st, _, _ = self._get_ci_summary()
-        net_st, _, _ = self._get_net_summary()
-        self.status_bar.lbl_health.config(text=f"SAC: {ci_st}  ·  Red: {net_st}")
 
     def _set_ci_state(self, target, on_done_ui=None):
         if (
