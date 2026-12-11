@@ -20,7 +20,7 @@ from panels import (
 )
 from win_api import (
     PRIORITY_CLASSES,
-    format_rate,
+    format_bytes,
     get_all_processes,
     get_foreground_pid,
     get_process_cpu_times,
@@ -55,7 +55,6 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
         "closing": False,
         "paused": False,
         "prev_cpu": {},       # pid -> (cpu_sec, mono_sec)
-        "prev_io": {},        # pid -> (read_b, write_b, mono_sec)
         "exe_cache": {},      # pid -> path
         "gpu_by_pid": {},     # pid -> gpu_pct
         "tcp_by_pid": {},     # pid -> (remote, state)
@@ -127,29 +126,27 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
             state["sort_desc"] = col not in ("proc", "remote", "state", "exe")
         render_rows(state["last_rows"])
 
-    for cid, h, w, anc in [
-        ("proc", "Nombre", 155, "w"),
-        ("tx", "Envío", 86, "e"),
-        ("rx", "Recepción", 86, "e"),
-        ("cnt", "Inst.", 50, "center"),
-        ("pid", "PID", 65, "center"),
-        ("handles", "Handles", 78, "center"),
-        ("cpu", "CPU %", 66, "center"),
-        ("gpu", "GPU %", 66, "center"),
-        ("ram", "RAM MB", 76, "center"),
-        ("remote", "Destino remoto", 160, "w"),
-        ("state", "Estado", 115, "center"),
-        ("exe", "Ruta ejecutable", 260, "w"),
+    for cid, h, w, anc, st in [
+        ("proc", "Nombre", 150, "w", True),
+        ("tx", "Enviado", 90, "e", False),
+        ("rx", "Recibido", 90, "e", False),
+        ("cnt", "Inst.", 50, "center", False),
+        ("pid", "PID", 65, "center", False),
+        ("handles", "Handles", 76, "center", False),
+        ("cpu", "CPU %", 64, "center", False),
+        ("gpu", "GPU %", 64, "center", False),
+        ("ram", "RAM MB", 76, "center", False),
+        ("remote", "Destino remoto", 160, "w", True),
+        ("state", "Estado", 105, "center", False),
+        ("exe", "Ruta ejecutable", 300, "w", True),
     ]:
         tv.heading(cid, text=h, command=lambda c=cid: sort_by(c))
-        tv.column(cid, width=w, anchor=anc, minwidth=48, stretch=False)
+        tv.column(cid, width=w, anchor=anc, minwidth=48, stretch=st)
 
     vsb = ttk.Scrollbar(wrap, orient="vertical", command=tv.yview, style="Dark.Vertical.TScrollbar")
-    hsb = tk.Scrollbar(wrap, orient="horizontal", command=tv.xview, bg=BORDER, troughcolor=BG, activebackground="#3A4152", relief="flat", bd=0, width=9)
-    tv.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
-    vsb.pack(side="right", fill="y")
-    hsb.pack(side="bottom", fill="x")
+    tv.configure(yscrollcommand=vsb.set)
     tv.pack(side="left", fill="both", expand=True)
+    vsb.pack(side="right", fill="y")
 
     tv.tag_configure("e", background=BG, foreground=MUTED)
     tv.tag_configure("o", background=ZEBRA_ALT, foreground=MUTED)
@@ -200,7 +197,7 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
             tv.insert(
                 "", "end", iid=r["proc"],
                 values=(
-                    r["proc"], format_rate(r["tx"]), format_rate(r["rx"]),
+                    r["proc"], format_bytes(r["tx"]), format_bytes(r["rx"]),
                     r["cnt"], r["pid"], f"{r['handles']:,}",
                     f"{r['cpu']:.1f}%", f"{r['gpu']:.1f}%", f"{r['ram']:.1f}",
                     r["remote"], r["state"], r["exe"],
@@ -393,12 +390,8 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                         io_b = get_process_io_bytes(pid)
                         if io_b is not None:
                             rb, wb = io_b
-                            pio = state["prev_io"].get(pid)
-                            state["prev_io"][pid] = (rb, wb, now)
-                            if pio and (now - pio[2]) > 0.2:
-                                dt = now - pio[2]
-                                rx_sum += max(0.0, (rb - pio[0]) / dt)
-                                tx_sum += max(0.0, (wb - pio[1]) / dt)
+                            rx_sum += rb
+                            tx_sum += wb
                     new_pct[pname] = round(p_sum, 1)
                     new_tx[pname] = tx_sum
                     new_rx[pname] = rx_sum
@@ -406,7 +399,6 @@ def build_performance_tab(parent, root, base_dir, status_bar, append_log, is_tab
                 for dead in list(state["prev_cpu"]):
                     if dead not in alive_pids:
                         state["prev_cpu"].pop(dead, None)
-                        state["prev_io"].pop(dead, None)
                         state["exe_cache"].pop(dead, None)
                         state["pb_restrained"].pop(dead, None)
 

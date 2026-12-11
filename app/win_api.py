@@ -652,16 +652,6 @@ def get_tcp_connections_by_pid():
     return by_pid
 
 
-def format_rate(bps):
-    if bps <= 0:
-        return "0 B/s"
-    for unit in ("B/s", "KB/s", "MB/s", "GB/s"):
-        if bps < 1024.0:
-            return f"{int(bps)} {unit}" if unit == "B/s" else f"{bps:.1f} {unit}"
-        bps /= 1024.0
-    return f"{bps:.1f} TB/s"
-
-
 def get_process_gpu_usage():
     """Devuelve {pid: gpu_pct} leyendo los contadores nativos de GPU de Windows 10/11."""
     import re

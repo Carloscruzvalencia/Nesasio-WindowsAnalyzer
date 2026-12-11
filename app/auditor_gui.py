@@ -163,7 +163,7 @@ class AuditItem:
     def row_values(self):
         return (
             self.nombre, self.categoria, self.estado, self.inicios,
-            format_hms(self.active_seconds), self.ultimo_inicio, self.impacto, self.detalle,
+            format_hms(self.active_seconds), self.impacto, self.detalle,
         )
 
 
@@ -407,13 +407,13 @@ class AuditorApp:
         # Tabla principal (alta legibilidad + zebra sutil + sin bordes 3D)
         tframe = tk.Frame(tab, bg=BG, highlightbackground=BORDER, highlightthickness=1)
         tframe.pack(fill="both", expand=True, padx=12)
-        cols = ("nombre", "categoria", "estado", "inicios", "tiempo", "ultimo", "impacto", "detalle")
+        cols = ("nombre", "categoria", "estado", "inicios", "tiempo", "impacto", "detalle")
         self.tree = ttk.Treeview(tframe, columns=cols, show="headings", style="Dark.Treeview", selectmode="extended")
         for cid, h, w, anc in [
-            ("nombre", "Nombre", 185, "w"), ("categoria", "Categoría", 135, "w"),
-            ("estado", "Estado", 155, "w"), ("inicios", "Inicios", 65, "center"),
-            ("tiempo", "Tiempo activo", 104, "center"), ("ultimo", "Último inicio", 96, "center"),
-            ("impacto", "Posible impacto", 370, "w"), ("detalle", "Detalle", 175, "w"),
+            ("nombre", "Nombre", 190, "w"), ("categoria", "Categoría", 155, "w"),
+            ("estado", "Estado", 160, "w"), ("inicios", "Inicios", 65, "center"),
+            ("tiempo", "Tiempo activo", 104, "center"),
+            ("impacto", "Posible impacto", 410, "w"), ("detalle", "Detalle", 195, "w"),
         ]:
             self.tree.heading(cid, text=h, command=lambda c=cid: self._sort_by(c))
             self.tree.column(cid, width=w, anchor=anc, minwidth=60)
